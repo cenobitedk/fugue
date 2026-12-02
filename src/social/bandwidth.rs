@@ -61,7 +61,10 @@ impl BandwidthTracker {
                 bw.kbps
             }
             None => {
-                debug!("bandwidth: no measurement for {}, using default {}kbps", node_id, DEFAULT_BITRATE);
+                debug!(
+                    "bandwidth: no measurement for {}, using default {}kbps",
+                    node_id, DEFAULT_BITRATE
+                );
                 DEFAULT_BITRATE
             }
         }
@@ -126,10 +129,10 @@ impl BandwidthTracker {
 /// and configuration limits.
 pub fn select_quality(
     measured_kbps: u32,
-    sender_max_bitrate: u32,      // 0 = no limit
-    sender_format: &str,          // "raw" = original
-    receiver_preferred: u32,       // 0 = auto
-    receiver_format: &str,         // "auto" = accept whatever
+    sender_max_bitrate: u32, // 0 = no limit
+    sender_format: &str,     // "raw" = original
+    receiver_preferred: u32, // 0 = auto
+    receiver_format: &str,   // "auto" = accept whatever
 ) -> (Option<u32>, Option<String>) {
     // If receiver has a fixed preference, use it (capped by sender max)
     if receiver_preferred > 0 {

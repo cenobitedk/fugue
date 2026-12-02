@@ -37,7 +37,10 @@ pub async fn create_playlist(
     owner: &str,
 ) -> Result<String, FugueError> {
     let uuid = uuid_v4();
-    debug!("db create_playlist name={} owner={} uuid={}", name, owner, uuid);
+    debug!(
+        "db create_playlist name={} owner={} uuid={}",
+        name, owner, uuid
+    );
     sqlx::query("INSERT INTO playlists (id, name, owner) VALUES (?, ?, ?)")
         .bind(&uuid)
         .bind(name)
@@ -67,12 +70,11 @@ pub async fn get_playlists_for_user(
                 .fetch_one(db)
                 .await?;
 
-        let duration: (i64,) = sqlx::query_as(
-            "SELECT COALESCE(SUM(0), 0) FROM playlist_tracks WHERE playlist_id = ?",
-        )
-        .bind(&id)
-        .fetch_one(db)
-        .await?;
+        let duration: (i64,) =
+            sqlx::query_as("SELECT COALESCE(SUM(0), 0) FROM playlist_tracks WHERE playlist_id = ?")
+                .bind(&id)
+                .fetch_one(db)
+                .await?;
 
         playlists.push(json!({
             "id": encode_local_playlist_id(&id),
@@ -90,10 +92,7 @@ pub async fn get_playlists_for_user(
     Ok(playlists)
 }
 
-pub async fn get_playlist(
-    db: &SqlitePool,
-    uuid: &str,
-) -> Result<Value, FugueError> {
+pub async fn get_playlist(db: &SqlitePool, uuid: &str) -> Result<Value, FugueError> {
     debug!("db get_playlist uuid={}", uuid);
     let row = sqlx::query_as::<_, (String, String, String, bool, String, String)>(
         "SELECT id, name, comment, public, owner, created_at FROM playlists WHERE id = ?",
@@ -221,7 +220,7 @@ pub async fn remove_tracks_from_playlist(
             .await?;
     }
     // Reindex positions to keep them contiguous
-    let tracks: Vec<(i64,String)> = sqlx::query_as(
+    let tracks: Vec<(i64, String)> = sqlx::query_as(
         "SELECT rowid, track_id FROM playlist_tracks WHERE playlist_id = ? ORDER BY position",
     )
     .bind(uuid)

@@ -7,10 +7,15 @@ it just solved an issue for me
 
 [![Dev Docs](https://img.shields.io/badge/docs-dev-orange?style=for-the-badge&logo=readthedocs)](https://mrboatsman.github.io/fugue/dev/fugue/index.html)
 
-A smart Subsonic API proxy that merges multiple Navidrome instances into one
-unified music library. Connect any Subsonic-compatible client to Fugue and
-browse, search, and stream music from all your servers,
-yours and your friends', as if it were a single collection.
+A smart Subsonic API proxy that merges several music servers into one
+library. Connect any Subsonic-compatible client to Fugue and browse, search,
+and stream from all of them — Navidrome, Jellyfin through
+[Subfin](https://github.com/williamkray/subfin-plugin), and a
+[Bandcamp collection](https://github.com/cenobitedk/bandcamp-subsonic-spec) —
+as if they were a single server.
+
+This tree is a fork of [andvision/fugue](https://github.com/andvision/fugue)
+with the Bandcamp accommodations described below.
 
 > *In music, a **fugue** is a compositional technique where multiple
 > independent voices enter one by one, each carrying the same subject, weaving
@@ -30,8 +35,8 @@ Clients (Sonixd, DSub, Amperfy, play:Sub, SubTUI, etc.)
          | Subsonic API calls
    +---------------+-----------+
    v               v           v
-Navidrome A   Navidrome B   Navidrome C
-(yours)       (friend 1)    (friend 2)
+Jellyfin      Bandcamp      Navidrome
+(Subfin)      (collection)  (optional)
 ```
 
 Navidrome handles indexing, transcoding, and storage. Fugue handles merging,
@@ -93,6 +98,44 @@ username = "navidrome-user"
 password = "navidrome-pass"
 weight = 10
 ```
+
+### Jellyfin (Subfin) and Bandcamp
+
+Subfin and Bandcamp both speak Subsonic, with different logins from the
+accounts you use in the browser. A `bandcamp.com` URL turns on Bandcamp's
+accommodations automatically. Set `quirks = "none"` to disable that, or
+`quirks = "bandcamp"` when Bandcamp is behind another host.
+
+```toml
+[[backends]]
+name = "jellyfin"
+url = "http://jellyfin:8096"
+username = "subfin-device-user"
+password = "subfin-app-password"
+weight = 10
+
+[[backends]]
+name = "bandcamp"
+url = "https://bandcamp.com/api/subsonic"
+username = "fan-settings-user"
+password = "fan-settings-password"
+weight = 5
+```
+
+The Subfin username and password come from `http://<jellyfin>/subfin/`
+(Link Device). The Bandcamp pair comes from Fan Settings → Subsonic.
+
+For Bandcamp, Fugue then:
+
+- sends token auth and `f=json`, and adds `.view` on every method (required for playlist reads and writes)
+- checks the login with `getLicense`, because `ping` returns ok for a wrong password
+- rewrites dates like `02 Aug 2024 19:34:17 GMT` to ISO 8601 so Newest sorts correctly next to Jellyfin
+- reads the artist index from the wrapper Bandcamp actually returns
+- skips a full recrawl when the artist count, album count, and newest album are unchanged
+- serves random songs from the cache, and maps `getAlbumList`, `search2`, and `download` onto methods that exist
+- follows the 302 from `stream` and `getCoverArt` and forwards `Range` to the CDN
+
+`fugue check` reports whether the Bandcamp password was accepted. Playlists stored on Bandcamp show up alongside Fugue's own playlists. Stars stay in Fugue's database.
 
 All settings can be overridden via environment variables with the `FUGUE_` prefix
 (e.g. `FUGUE_SERVER_PORT=4535`).
@@ -173,6 +216,7 @@ For technical details on the P2P architecture, see `cargo doc` for the `social` 
 | `backends[].username` | — | — | Backend login username |
 | `backends[].password` | — | — | Backend login password |
 | `backends[].weight` | — | `0` | Source preference for dedup (higher = preferred) |
+| `backends[].quirks` | — | auto | `bandcamp` or `none`. Unset detects `bandcamp.com` |
 | `cache.db_path` | `FUGUE_CACHE_DB_PATH` | `fugue.db` | SQLite database path |
 | `cache.refresh_interval_secs` | `FUGUE_CACHE_REFRESH_INTERVAL_SECS` | `300` | Seconds between cache refreshes |
 | `social.enabled` | `FUGUE_SOCIAL_ENABLED` | `false` | Enable P2P social layer |

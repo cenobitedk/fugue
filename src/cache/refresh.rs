@@ -11,11 +11,7 @@ use crate::proxy::backend::BackendClient;
 use crate::subsonic::models::NamespaceIds;
 
 /// Spawn the background cache refresh task.
-pub fn spawn_refresh_task(
-    db: SqlitePool,
-    backends: Vec<BackendClient>,
-    interval_secs: u64,
-) {
+pub fn spawn_refresh_task(db: SqlitePool, backends: Vec<BackendClient>, interval_secs: u64) {
     tokio::spawn(async move {
         // Initial sync after a short delay to let the server start
         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -98,6 +94,39 @@ async fn refresh_backend(
     backend: &BackendClient,
     incremental: bool,
 ) -> Result<bool, Box<dyn std::error::Error>> {
+    // Bandcamp's getIndexes has no lastModified, so the check below would
+    // full-sync on every refresh. Compare a small fingerprint instead.
+    if incremental && backend.quirks.uses_fingerprint() {
+        match collection_fingerprint(backend).await {
+            Ok(fingerprint) => {
+                let key = format!("backend_{}_fingerprint", backend.index);
+                let stored = db::get_cache_meta(db, &key).await.ok().flatten();
+                if stored.as_deref() == Some(fingerprint.as_str()) {
+                    info!(
+                        "cache refresh: backend {} unchanged (fingerprint), skipping",
+                        backend.name
+                    );
+                    return Ok(false);
+                }
+                info!(
+                    "cache refresh: backend {} fingerprint changed, full sync",
+                    backend.name
+                );
+                let changed = full_sync(db, backend).await?;
+                if let Err(e) = db::set_cache_meta(db, &key, &fingerprint).await {
+                    warn!("cache refresh: failed to store fingerprint: {}", e);
+                }
+                return Ok(changed);
+            }
+            Err(e) => {
+                warn!(
+                    "cache refresh: fingerprint for {} failed ({}), falling back to full sync",
+                    backend.name, e
+                );
+            }
+        }
+    }
+
     // 1. Quick change detection via getIndexes?ifModifiedSince
     if incremental {
         let last_modified = get_last_modified(db, backend.index).await;
@@ -149,7 +178,22 @@ async fn refresh_backend(
     }
 
     // Full sync (first run or forced)
-    full_sync(db, backend).await
+    let changed = full_sync(db, backend).await?;
+    if backend.quirks.uses_fingerprint() {
+        match collection_fingerprint(backend).await {
+            Ok(fingerprint) => {
+                let key = format!("backend_{}_fingerprint", backend.index);
+                if let Err(e) = db::set_cache_meta(db, &key, &fingerprint).await {
+                    warn!("cache refresh: failed to store fingerprint: {}", e);
+                }
+            }
+            Err(e) => warn!(
+                "cache refresh: fingerprint for {} failed after sync: {}",
+                backend.name, e
+            ),
+        }
+    }
+    Ok(changed)
 }
 
 /// Check if there are new albums by comparing newest album timestamps.
@@ -158,12 +202,11 @@ async fn check_new_albums(
     backend: &BackendClient,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     // Get the newest album's created timestamp from our cache for this backend
-    let cached_newest: Option<(Option<String>,)> = sqlx::query_as(
-        "SELECT MAX(updated_at) FROM albums WHERE backend_idx = ?",
-    )
-    .bind(backend.index as i64)
-    .fetch_optional(db)
-    .await?;
+    let cached_newest: Option<(Option<String>,)> =
+        sqlx::query_as("SELECT MAX(updated_at) FROM albums WHERE backend_idx = ?")
+            .bind(backend.index as i64)
+            .fetch_optional(db)
+            .await?;
 
     // Fetch the single newest album from the backend
     let resp = backend
@@ -198,7 +241,10 @@ async fn incremental_sync(
     db: &SqlitePool,
     backend: &BackendClient,
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    info!("cache refresh: incremental sync for backend {}", backend.name);
+    info!(
+        "cache refresh: incremental sync for backend {}",
+        backend.name
+    );
 
     // 1. Refresh artist index (lightweight — just metadata)
     let (_artist_count, _artist_ids) = sync_artists(db, backend).await?;
@@ -215,7 +261,11 @@ async fn incremental_sync(
         let resp = backend
             .request_json(
                 "getAlbumList2",
-                &[("type", "newest"), ("size", &size_str), ("offset", &offset_str)],
+                &[
+                    ("type", "newest"),
+                    ("size", &size_str),
+                    ("offset", &offset_str),
+                ],
             )
             .await?;
 
@@ -236,12 +286,10 @@ async fn incremental_sync(
             let namespaced_id = encode_id(backend.index, original_id);
 
             // Check if this album already exists in our cache
-            let exists: Option<(i64,)> = sqlx::query_as(
-                "SELECT 1 FROM albums WHERE id = ?",
-            )
-            .bind(&namespaced_id)
-            .fetch_optional(db)
-            .await?;
+            let exists: Option<(i64,)> = sqlx::query_as("SELECT 1 FROM albums WHERE id = ?")
+                .bind(&namespaced_id)
+                .fetch_optional(db)
+                .await?;
 
             if exists.is_some() {
                 found_existing = true;
@@ -258,18 +306,20 @@ async fn incremental_sync(
                 .await
             {
                 Ok(resp) => {
-                    if let Some(songs) = resp
-                        .get("album")
-                        .and_then(|a| a.get("song"))
-                        .and_then(|s| s.as_array())
-                    {
-                        for song in songs {
-                            cache_track(db, backend, song, &namespaced_id).await;
-                            new_track_count += 1;
+                    if let Some(album) = album_with_year(resp.get("album")) {
+                        cache_album(db, backend, &album).await;
+                        if let Some(songs) = album.get("song").and_then(|s| s.as_array()) {
+                            for song in songs {
+                                cache_track(db, backend, song, &namespaced_id).await;
+                                new_track_count += 1;
+                            }
                         }
                     }
                 }
-                Err(e) => warn!("incremental sync: failed to get album {}: {}", original_id, e),
+                Err(e) => warn!(
+                    "incremental sync: failed to get album {}: {}",
+                    original_id, e
+                ),
             }
         }
 
@@ -282,7 +332,9 @@ async fn incremental_sync(
 
     // Update sync timestamp
     let key = format!("backend_{}_last_sync", backend.index);
-    db::set_cache_meta(db, &key, &epoch_now_str()).await.map_err(|e| format!("set meta: {e}"))?;
+    db::set_cache_meta(db, &key, &epoch_now_str())
+        .await
+        .map_err(|e| format!("set meta: {e}"))?;
 
     // Store lastModified from getIndexes for next change detection
     if let Ok(resp) = backend.request_json("getIndexes", &[]).await {
@@ -305,7 +357,10 @@ async fn incremental_sync(
         );
         Ok(true)
     } else {
-        info!("cache refresh: backend {} incremental sync - no new content", backend.name);
+        info!(
+            "cache refresh: backend {} incremental sync - no new content",
+            backend.name
+        );
         Ok(false)
     }
 }
@@ -315,7 +370,10 @@ async fn full_sync(
     db: &SqlitePool,
     backend: &BackendClient,
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    info!("cache refresh: full sync for backend {} ({})", backend.name, backend.base_url);
+    info!(
+        "cache refresh: full sync for backend {} ({})",
+        backend.name, backend.base_url
+    );
 
     // 1. Sync artists
     let (artist_count, fresh_artist_ids) = sync_artists(db, backend).await?;
@@ -392,12 +450,11 @@ async fn full_sync(
 
     // 3. Crawl tracks per album (only fresh albums)
     let mut total_tracks = 0;
-    let album_ids: Vec<(String, String)> = sqlx::query_as(
-        "SELECT id, original_id FROM albums WHERE backend_idx = ?",
-    )
-    .bind(backend.index as i64)
-    .fetch_all(db)
-    .await?;
+    let album_ids: Vec<(String, String)> =
+        sqlx::query_as("SELECT id, original_id FROM albums WHERE backend_idx = ?")
+            .bind(backend.index as i64)
+            .fetch_all(db)
+            .await?;
 
     for (namespaced_album_id, original_album_id) in &album_ids {
         match backend
@@ -405,14 +462,13 @@ async fn full_sync(
             .await
         {
             Ok(resp) => {
-                if let Some(songs) = resp
-                    .get("album")
-                    .and_then(|a| a.get("song"))
-                    .and_then(|s| s.as_array())
-                {
-                    for song in songs {
-                        cache_track(db, backend, song, namespaced_album_id).await;
-                        total_tracks += 1;
+                if let Some(album) = album_with_year(resp.get("album")) {
+                    cache_album(db, backend, &album).await;
+                    if let Some(songs) = album.get("song").and_then(|s| s.as_array()) {
+                        for song in songs {
+                            cache_track(db, backend, song, namespaced_album_id).await;
+                            total_tracks += 1;
+                        }
                     }
                 }
             }
@@ -430,7 +486,9 @@ async fn full_sync(
 
     // Store sync timestamp
     let key = format!("backend_{}_last_sync", backend.index);
-    db::set_cache_meta(db, &key, &epoch_now_str()).await.map_err(|e| format!("set meta: {e}"))?;
+    db::set_cache_meta(db, &key, &epoch_now_str())
+        .await
+        .map_err(|e| format!("set meta: {e}"))?;
 
     // Store lastModified for future change detection
     if let Ok(resp) = backend.request_json("getIndexes", &[]).await {
@@ -471,9 +529,18 @@ async fn sync_artists(
         for index in indexes {
             if let Some(artists) = index.get("artist").and_then(|a| a.as_array()) {
                 for artist in artists {
-                    let original_id = artist.get("id").and_then(|v| v.as_str()).unwrap_or_default();
-                    let name = artist.get("name").and_then(|v| v.as_str()).unwrap_or_default();
-                    let album_count = artist.get("albumCount").and_then(|v| v.as_i64()).unwrap_or(0);
+                    let original_id = artist
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default();
+                    let name = artist
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default();
+                    let album_count = artist
+                        .get("albumCount")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0);
 
                     let namespaced_id = encode_id(backend.index, original_id);
                     let mut data = artist.clone();
@@ -498,7 +565,10 @@ async fn sync_artists(
         }
     }
 
-    debug!("cache refresh: backend {} - {} artists synced", backend.name, count);
+    debug!(
+        "cache refresh: backend {} - {} artists synced",
+        backend.name, count
+    );
     Ok((count, seen_ids))
 }
 
@@ -514,7 +584,10 @@ async fn get_last_modified(db: &SqlitePool, backend_idx: usize) -> Option<i64> {
 
 async fn cache_album(db: &SqlitePool, backend: &BackendClient, album: &Value) {
     let original_id = album.get("id").and_then(|v| v.as_str()).unwrap_or_default();
-    let name = album.get("name").and_then(|v| v.as_str()).unwrap_or_default();
+    let name = album
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
     let artist = album.get("artist").and_then(|v| v.as_str());
     let original_artist_id = album.get("artistId").and_then(|v| v.as_str());
     let year = album.get("year").and_then(|v| v.as_i64());
@@ -557,7 +630,10 @@ async fn cache_track(
     namespaced_album_id: &str,
 ) {
     let original_id = song.get("id").and_then(|v| v.as_str()).unwrap_or_default();
-    let title = song.get("title").and_then(|v| v.as_str()).unwrap_or_default();
+    let title = song
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
     let artist = song.get("artist").and_then(|v| v.as_str());
     let album = song.get("album").and_then(|v| v.as_str());
     let track_number = song.get("track").and_then(|v| v.as_i64());
@@ -601,4 +677,70 @@ fn epoch_now_str() -> String {
         .unwrap_or_default()
         .as_secs()
         .to_string()
+}
+
+/// Artist count, summed album counts, and the newest album's created time.
+/// Bandcamp has no `indexes.lastModified`, and this is small enough to poll.
+async fn collection_fingerprint(backend: &BackendClient) -> Result<String, String> {
+    let artists = backend
+        .request_json("getArtists", &[])
+        .await
+        .map_err(|e| e.to_string())?;
+    let (artist_count, album_count) = artist_totals(&artists);
+    let newest = backend
+        .request_json("getAlbumList2", &[("type", "newest"), ("size", "1")])
+        .await
+        .map_err(|e| e.to_string())?;
+    let created = newest
+        .get("albumList2")
+        .and_then(|list| list.get("album"))
+        .and_then(|albums| albums.as_array())
+        .and_then(|albums| albums.first())
+        .and_then(|album| album.get("created"))
+        .and_then(|created| created.as_str())
+        .unwrap_or("");
+    Ok(format!("a={artist_count};al={album_count};c={created}"))
+}
+
+fn artist_totals(resp: &Value) -> (i64, i64) {
+    let mut artists = 0i64;
+    let mut albums = 0i64;
+    let Some(indexes) = resp
+        .get("artists")
+        .and_then(|artists| artists.get("index"))
+        .and_then(|index| index.as_array())
+    else {
+        return (0, 0);
+    };
+    for index in indexes {
+        let Some(list) = index.get("artist").and_then(|artist| artist.as_array()) else {
+            continue;
+        };
+        for artist in list {
+            artists += 1;
+            albums += artist
+                .get("albumCount")
+                .and_then(|count| count.as_i64())
+                .unwrap_or(0);
+        }
+    }
+    (artists, albums)
+}
+
+/// Album-list rows from Bandcamp omit `year` and `artistId`. `getAlbum` has
+/// `artistId`, and the nested songs have `year`.
+fn album_with_year(album: Option<&Value>) -> Option<Value> {
+    let mut album = album?.clone();
+    if album.get("year").is_none() {
+        let year = album
+            .get("song")
+            .and_then(|songs| songs.as_array())
+            .and_then(|songs| songs.iter().find_map(|song| song.get("year").cloned()));
+        if let Some(year) = year {
+            if let Some(obj) = album.as_object_mut() {
+                obj.insert("year".into(), year);
+            }
+        }
+    }
+    Some(album)
 }

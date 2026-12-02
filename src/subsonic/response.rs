@@ -67,11 +67,7 @@ impl IntoResponse for SubsonicResponse {
             }
             ResponseFormat::Xml => {
                 let xml = build_xml_response(&self.body);
-                (
-                    [("content-type", "text/xml; charset=utf-8")],
-                    xml,
-                )
-                    .into_response()
+                ([("content-type", "text/xml; charset=utf-8")], xml).into_response()
             }
         }
     }

@@ -19,11 +19,26 @@ pub async fn get_album_list(
     State(state): State<AppState>,
     params: SubsonicParams,
 ) -> Result<impl IntoResponse, FugueError> {
-    let list_type = params.raw.get("type").cloned().unwrap_or_else(|| "newest".into());
-    let size: usize = params.raw.get("size").and_then(|v| v.parse().ok()).unwrap_or(10);
-    let offset: usize = params.raw.get("offset").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let list_type = params
+        .raw
+        .get("type")
+        .cloned()
+        .unwrap_or_else(|| "newest".into());
+    let size: usize = params
+        .raw
+        .get("size")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(10);
+    let offset: usize = params
+        .raw
+        .get("offset")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
 
-    debug!("getAlbumList type={} size={} offset={}", list_type, size, offset);
+    debug!(
+        "getAlbumList type={} size={} offset={}",
+        list_type, size, offset
+    );
 
     if list_type == "starred" || list_type == "starred2" {
         let albums = resolve_starred_albums(&state, &auth.username, size, offset).await?;
@@ -39,7 +54,10 @@ pub async fn get_album_list(
 
     // Rename albumList2 to albumList for this endpoint
     if let Some(al2) = merged.as_object_mut().and_then(|m| m.remove("albumList2")) {
-        merged.as_object_mut().unwrap().insert("albumList".into(), al2);
+        merged
+            .as_object_mut()
+            .unwrap()
+            .insert("albumList".into(), al2);
     }
 
     Ok(SubsonicResponse::ok(params.format, merged))
@@ -50,11 +68,26 @@ pub async fn get_album_list2(
     State(state): State<AppState>,
     params: SubsonicParams,
 ) -> Result<impl IntoResponse, FugueError> {
-    let list_type = params.raw.get("type").cloned().unwrap_or_else(|| "newest".into());
-    let size: usize = params.raw.get("size").and_then(|v| v.parse().ok()).unwrap_or(10);
-    let offset: usize = params.raw.get("offset").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let list_type = params
+        .raw
+        .get("type")
+        .cloned()
+        .unwrap_or_else(|| "newest".into());
+    let size: usize = params
+        .raw
+        .get("size")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(10);
+    let offset: usize = params
+        .raw
+        .get("offset")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
 
-    debug!("getAlbumList2 type={} size={} offset={}", list_type, size, offset);
+    debug!(
+        "getAlbumList2 type={} size={} offset={}",
+        list_type, size, offset
+    );
 
     if list_type == "starred" || list_type == "starred2" {
         let albums = resolve_starred_albums(&state, &auth.username, size, offset).await?;
@@ -72,7 +105,10 @@ pub async fn get_album_list2(
     if cacheable && any_cache_fresh(&state).await {
         let albums = cache_db::get_all_albums_deduped(state.db(), &list_type, size, offset).await?;
         if !albums.is_empty() {
-            debug!("getAlbumList2 serving from cache ({} albums, deduped)", albums.len());
+            debug!(
+                "getAlbumList2 serving from cache ({} albums, deduped)",
+                albums.len()
+            );
             return Ok(SubsonicResponse::ok(
                 params.format,
                 json!({ "albumList2": { "album": albums } }),
@@ -95,14 +131,23 @@ async fn resolve_starred_albums(
     offset: usize,
 ) -> Result<Vec<serde_json::Value>, FugueError> {
     let starred = favorites_db::get_starred_ids(state.db(), username, "album").await?;
-    debug!("resolve_starred_albums user={} total={} offset={} size={}", username, starred.len(), offset, size);
+    debug!(
+        "resolve_starred_albums user={} total={} offset={} size={}",
+        username,
+        starred.len(),
+        offset,
+        size
+    );
 
     let mut albums = Vec::new();
     for (namespaced_id, starred_at) in starred.iter().skip(offset).take(size) {
         let Ok((backend, original_id)) = route_to_backend(state, namespaced_id) else {
             continue;
         };
-        match backend.request_json("getAlbum", &[("id", &original_id)]).await {
+        match backend
+            .request_json("getAlbum", &[("id", &original_id)])
+            .await
+        {
             Ok(mut resp) => {
                 resp.namespace_ids(backend.index);
                 if let Some(mut album) = resp.get("album").cloned() {
@@ -138,11 +183,64 @@ pub async fn get_random_songs(
     State(state): State<AppState>,
     params: SubsonicParams,
 ) -> Result<impl IntoResponse, FugueError> {
-    let size: usize = params.raw.get("size").and_then(|v| v.parse().ok()).unwrap_or(10);
+    let size: usize = params
+        .raw
+        .get("size")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(10);
 
     debug!("getRandomSongs size={}", size);
-    let results = fan_out(state.backends(), "getRandomSongs", &[("size", "50")]).await?;
-    let merged = merge_random_songs(results, size);
 
-    Ok(SubsonicResponse::ok(params.format, merged))
+    // Cached songs are already namespaced. Live results still go through
+    // merge_random_songs, which namespaces them once.
+    let mut songs = Vec::new();
+    let mut live: Vec<_> = Vec::new();
+    for backend in state.backends() {
+        if backend.quirks.is_bandcamp() {
+            match cache_db::random_tracks(state.db(), backend.index, size.max(50)).await {
+                Ok(cached) if !cached.is_empty() => {
+                    debug!(
+                        "getRandomSongs serving {} cached tracks from {}",
+                        cached.len(),
+                        backend.name
+                    );
+                    songs.extend(cached);
+                    continue;
+                }
+                Ok(_) => debug!("getRandomSongs cache empty for {}", backend.name),
+                Err(e) => debug!(
+                    "getRandomSongs cache read failed for {}: {}",
+                    backend.name, e
+                ),
+            }
+        }
+        live.push(backend.clone());
+    }
+
+    if !live.is_empty() {
+        match fan_out(&live, "getRandomSongs", &[("size", "50")]).await {
+            Ok(results) => {
+                let merged = merge_random_songs(results, size.max(50));
+                if let Some(live_songs) = merged
+                    .get("randomSongs")
+                    .and_then(|random| random.get("song"))
+                    .and_then(|song| song.as_array())
+                {
+                    songs.extend(live_songs.clone());
+                }
+            }
+            Err(e) if songs.is_empty() => return Err(e),
+            Err(e) => debug!("getRandomSongs live backends failed: {}", e),
+        }
+    }
+
+    use rand::seq::SliceRandom;
+    let mut rng = rand::rng();
+    songs.shuffle(&mut rng);
+    songs.truncate(size);
+
+    Ok(SubsonicResponse::ok(
+        params.format,
+        json!({ "randomSongs": { "song": songs } }),
+    ))
 }

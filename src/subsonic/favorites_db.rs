@@ -9,23 +9,20 @@ pub async fn star(
     item_id: &str,
     item_type: &str,
 ) -> Result<(), FugueError> {
-    debug!("db star owner={} item_id={} type={}", owner, item_id, item_type);
-    sqlx::query(
-        "INSERT OR IGNORE INTO favorites (owner, item_id, item_type) VALUES (?, ?, ?)",
-    )
-    .bind(owner)
-    .bind(item_id)
-    .bind(item_type)
-    .execute(db)
-    .await?;
+    debug!(
+        "db star owner={} item_id={} type={}",
+        owner, item_id, item_type
+    );
+    sqlx::query("INSERT OR IGNORE INTO favorites (owner, item_id, item_type) VALUES (?, ?, ?)")
+        .bind(owner)
+        .bind(item_id)
+        .bind(item_type)
+        .execute(db)
+        .await?;
     Ok(())
 }
 
-pub async fn unstar(
-    db: &SqlitePool,
-    owner: &str,
-    item_id: &str,
-) -> Result<(), FugueError> {
+pub async fn unstar(db: &SqlitePool, owner: &str, item_id: &str) -> Result<(), FugueError> {
     debug!("db unstar owner={} item_id={}", owner, item_id);
     sqlx::query("DELETE FROM favorites WHERE owner = ? AND item_id = ?")
         .bind(owner)
@@ -51,11 +48,7 @@ pub async fn get_starred_ids(
     Ok(rows)
 }
 
-pub async fn is_starred(
-    db: &SqlitePool,
-    owner: &str,
-    item_id: &str,
-) -> Result<bool, FugueError> {
+pub async fn is_starred(db: &SqlitePool, owner: &str, item_id: &str) -> Result<bool, FugueError> {
     let row: Option<(i64,)> =
         sqlx::query_as("SELECT 1 FROM favorites WHERE owner = ? AND item_id = ?")
             .bind(owner)

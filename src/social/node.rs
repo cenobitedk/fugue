@@ -48,7 +48,11 @@ pub async fn load_or_create_secret_key(db: &SqlitePool) -> Result<SecretKey, Fug
 pub async fn create_endpoint(secret_key: SecretKey) -> Result<Endpoint, FugueError> {
     let endpoint = Endpoint::builder()
         .secret_key(secret_key)
-        .alpns(vec![FUGUE_ALPN.to_vec(), GOSSIP_ALPN.to_vec(), SUBSONIC_ALPN.to_vec()])
+        .alpns(vec![
+            FUGUE_ALPN.to_vec(),
+            GOSSIP_ALPN.to_vec(),
+            SUBSONIC_ALPN.to_vec(),
+        ])
         .bind()
         .await
         .map_err(|e| FugueError::Internal(format!("Failed to create Iroh endpoint: {e}")))?;

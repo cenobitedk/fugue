@@ -20,8 +20,15 @@ pub async fn get_similar_songs(
     State(state): State<AppState>,
     params: SubsonicParams,
 ) -> Result<impl IntoResponse, FugueError> {
-    let id = params.raw.get("id").ok_or_else(|| FugueError::missing("id"))?;
-    let count: usize = params.raw.get("count").and_then(|v| v.parse().ok()).unwrap_or(50);
+    let id = params
+        .raw
+        .get("id")
+        .ok_or_else(|| FugueError::missing("id"))?;
+    let count: usize = params
+        .raw
+        .get("count")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(50);
 
     debug!("getSimilarSongs id={} count={}", id, count);
 
@@ -30,7 +37,10 @@ pub async fn get_similar_songs(
         Ok((backend, original_id)) => {
             let count_str = count.to_string();
             match backend
-                .request_json("getSimilarSongs", &[("id", &original_id), ("count", &count_str)])
+                .request_json(
+                    "getSimilarSongs",
+                    &[("id", &original_id), ("count", &count_str)],
+                )
                 .await
             {
                 Ok(mut resp) => {
@@ -55,8 +65,15 @@ pub async fn get_similar_songs2(
     State(state): State<AppState>,
     params: SubsonicParams,
 ) -> Result<impl IntoResponse, FugueError> {
-    let id = params.raw.get("id").ok_or_else(|| FugueError::missing("id"))?;
-    let count: usize = params.raw.get("count").and_then(|v| v.parse().ok()).unwrap_or(50);
+    let id = params
+        .raw
+        .get("id")
+        .ok_or_else(|| FugueError::missing("id"))?;
+    let count: usize = params
+        .raw
+        .get("count")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(50);
 
     debug!("getSimilarSongs2 id={} count={}", id, count);
 
@@ -64,7 +81,10 @@ pub async fn get_similar_songs2(
         Ok((backend, original_id)) => {
             let count_str = count.to_string();
             match backend
-                .request_json("getSimilarSongs2", &[("id", &original_id), ("count", &count_str)])
+                .request_json(
+                    "getSimilarSongs2",
+                    &[("id", &original_id), ("count", &count_str)],
+                )
                 .await
             {
                 Ok(mut resp) => {
@@ -90,18 +110,32 @@ pub async fn get_top_songs(
     params: SubsonicParams,
 ) -> Result<impl IntoResponse, FugueError> {
     let artist = params.raw.get("artist").cloned().unwrap_or_default();
-    let count: usize = params.raw.get("count").and_then(|v| v.parse().ok()).unwrap_or(50);
+    let count: usize = params
+        .raw
+        .get("count")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(50);
 
     debug!("getTopSongs artist={} count={}", artist, count);
 
     // Try all backends and merge
     let count_str = count.to_string();
-    match fan_out(state.backends(), "getTopSongs", &[("artist", &artist), ("count", &count_str)]).await {
+    match fan_out(
+        state.backends(),
+        "getTopSongs",
+        &[("artist", &artist), ("count", &count_str)],
+    )
+    .await
+    {
         Ok(results) => {
             let mut all_songs = Vec::new();
             for (backend_idx, mut resp) in results {
                 resp.namespace_ids(backend_idx);
-                if let Some(songs) = resp.get("topSongs").and_then(|t| t.get("song")).and_then(|s| s.as_array()) {
+                if let Some(songs) = resp
+                    .get("topSongs")
+                    .and_then(|t| t.get("song"))
+                    .and_then(|s| s.as_array())
+                {
                     all_songs.extend(songs.clone());
                 }
             }
@@ -162,17 +196,31 @@ pub async fn report_playback(
     State(state): State<AppState>,
     params: SubsonicParams,
 ) -> Result<impl IntoResponse, FugueError> {
-    let media_id = params.raw.get("mediaId").or(params.raw.get("id"))
+    let media_id = params
+        .raw
+        .get("mediaId")
+        .or(params.raw.get("id"))
         .ok_or_else(|| FugueError::missing("mediaId"))?;
-    let position_ms: i64 = params.raw.get("positionMs")
+    let position_ms: i64 = params
+        .raw
+        .get("positionMs")
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
-    let play_state = params.raw.get("state").cloned().unwrap_or_else(|| "playing".into());
-    let ignore_scrobble = params.raw.get("ignoreScrobble")
+    let play_state = params
+        .raw
+        .get("state")
+        .cloned()
+        .unwrap_or_else(|| "playing".into());
+    let ignore_scrobble = params
+        .raw
+        .get("ignoreScrobble")
         .map(|v| v == "true")
         .unwrap_or(false);
 
-    debug!("reportPlayback user={} media={} pos={}ms state={}", auth.username, media_id, position_ms, play_state);
+    debug!(
+        "reportPlayback user={} media={} pos={}ms state={}",
+        auth.username, media_id, position_ms, play_state
+    );
 
     let node_id = state.node_id().unwrap_or_else(|| "local".into());
 
@@ -194,8 +242,13 @@ pub async fn report_playback(
     if !ignore_scrobble {
         if let Some(social) = state.social() {
             // Resolve track metadata for the now playing broadcast
-            if let Ok((backend, original_id)) = crate::proxy::router::route_to_backend(&state, media_id) {
-                if let Ok(mut resp) = backend.request_json("getSong", &[("id", &original_id)]).await {
+            if let Ok((backend, original_id)) =
+                crate::proxy::router::route_to_backend(&state, media_id)
+            {
+                if let Ok(mut resp) = backend
+                    .request_json("getSong", &[("id", &original_id)])
+                    .await
+                {
                     resp.namespace_ids(backend.index);
                     if let Some(song) = resp.get("song") {
                         let mut track = song.clone();
@@ -289,10 +342,7 @@ pub async fn get_lyrics(
         }
     }
 
-    Ok(SubsonicResponse::ok(
-        params.format,
-        json!({ "lyrics": {} }),
-    ))
+    Ok(SubsonicResponse::ok(params.format, json!({ "lyrics": {} })))
 }
 
 pub async fn get_lyrics_by_song_id(
@@ -300,12 +350,18 @@ pub async fn get_lyrics_by_song_id(
     State(state): State<AppState>,
     params: SubsonicParams,
 ) -> Result<impl IntoResponse, FugueError> {
-    let id = params.raw.get("id").ok_or_else(|| FugueError::missing("id"))?;
+    let id = params
+        .raw
+        .get("id")
+        .ok_or_else(|| FugueError::missing("id"))?;
     debug!("getLyricsBySongId id={}", id);
 
     match route_to_backend(&state, id) {
         Ok((backend, original_id)) => {
-            match backend.request_json("getLyricsBySongId", &[("id", &original_id)]).await {
+            match backend
+                .request_json("getLyricsBySongId", &[("id", &original_id)])
+                .await
+            {
                 Ok(resp) => Ok(SubsonicResponse::ok(params.format, resp)),
                 Err(_) => Ok(SubsonicResponse::ok(
                     params.format,
@@ -325,17 +381,29 @@ pub async fn get_album_info(
     State(state): State<AppState>,
     params: SubsonicParams,
 ) -> Result<impl IntoResponse, FugueError> {
-    let id = params.raw.get("id").ok_or_else(|| FugueError::missing("id"))?;
+    let id = params
+        .raw
+        .get("id")
+        .ok_or_else(|| FugueError::missing("id"))?;
     debug!("getAlbumInfo id={}", id);
 
     match route_to_backend(&state, id) {
         Ok((backend, original_id)) => {
-            match backend.request_json("getAlbumInfo", &[("id", &original_id)]).await {
+            match backend
+                .request_json("getAlbumInfo", &[("id", &original_id)])
+                .await
+            {
                 Ok(resp) => Ok(SubsonicResponse::ok(params.format, resp)),
-                Err(_) => Ok(SubsonicResponse::ok(params.format, json!({ "albumInfo": {} }))),
+                Err(_) => Ok(SubsonicResponse::ok(
+                    params.format,
+                    json!({ "albumInfo": {} }),
+                )),
             }
         }
-        Err(_) => Ok(SubsonicResponse::ok(params.format, json!({ "albumInfo": {} }))),
+        Err(_) => Ok(SubsonicResponse::ok(
+            params.format,
+            json!({ "albumInfo": {} }),
+        )),
     }
 }
 
@@ -344,17 +412,29 @@ pub async fn get_album_info2(
     State(state): State<AppState>,
     params: SubsonicParams,
 ) -> Result<impl IntoResponse, FugueError> {
-    let id = params.raw.get("id").ok_or_else(|| FugueError::missing("id"))?;
+    let id = params
+        .raw
+        .get("id")
+        .ok_or_else(|| FugueError::missing("id"))?;
     debug!("getAlbumInfo2 id={}", id);
 
     match route_to_backend(&state, id) {
         Ok((backend, original_id)) => {
-            match backend.request_json("getAlbumInfo2", &[("id", &original_id)]).await {
+            match backend
+                .request_json("getAlbumInfo2", &[("id", &original_id)])
+                .await
+            {
                 Ok(resp) => Ok(SubsonicResponse::ok(params.format, resp)),
-                Err(_) => Ok(SubsonicResponse::ok(params.format, json!({ "albumInfo": {} }))),
+                Err(_) => Ok(SubsonicResponse::ok(
+                    params.format,
+                    json!({ "albumInfo": {} }),
+                )),
             }
         }
-        Err(_) => Ok(SubsonicResponse::ok(params.format, json!({ "albumInfo": {} }))),
+        Err(_) => Ok(SubsonicResponse::ok(
+            params.format,
+            json!({ "albumInfo": {} }),
+        )),
     }
 }
 
@@ -363,20 +443,32 @@ pub async fn get_artist_info(
     State(state): State<AppState>,
     params: SubsonicParams,
 ) -> Result<impl IntoResponse, FugueError> {
-    let id = params.raw.get("id").ok_or_else(|| FugueError::missing("id"))?;
+    let id = params
+        .raw
+        .get("id")
+        .ok_or_else(|| FugueError::missing("id"))?;
     debug!("getArtistInfo id={}", id);
 
     match route_to_backend(&state, id) {
         Ok((backend, original_id)) => {
-            match backend.request_json("getArtistInfo", &[("id", &original_id)]).await {
+            match backend
+                .request_json("getArtistInfo", &[("id", &original_id)])
+                .await
+            {
                 Ok(mut resp) => {
                     resp.namespace_ids(backend.index);
                     Ok(SubsonicResponse::ok(params.format, resp))
                 }
-                Err(_) => Ok(SubsonicResponse::ok(params.format, json!({ "artistInfo": {} }))),
+                Err(_) => Ok(SubsonicResponse::ok(
+                    params.format,
+                    json!({ "artistInfo": {} }),
+                )),
             }
         }
-        Err(_) => Ok(SubsonicResponse::ok(params.format, json!({ "artistInfo": {} }))),
+        Err(_) => Ok(SubsonicResponse::ok(
+            params.format,
+            json!({ "artistInfo": {} }),
+        )),
     }
 }
 
@@ -385,20 +477,32 @@ pub async fn get_artist_info2(
     State(state): State<AppState>,
     params: SubsonicParams,
 ) -> Result<impl IntoResponse, FugueError> {
-    let id = params.raw.get("id").ok_or_else(|| FugueError::missing("id"))?;
+    let id = params
+        .raw
+        .get("id")
+        .ok_or_else(|| FugueError::missing("id"))?;
     debug!("getArtistInfo2 id={}", id);
 
     match route_to_backend(&state, id) {
         Ok((backend, original_id)) => {
-            match backend.request_json("getArtistInfo2", &[("id", &original_id)]).await {
+            match backend
+                .request_json("getArtistInfo2", &[("id", &original_id)])
+                .await
+            {
                 Ok(mut resp) => {
                     resp.namespace_ids(backend.index);
                     Ok(SubsonicResponse::ok(params.format, resp))
                 }
-                Err(_) => Ok(SubsonicResponse::ok(params.format, json!({ "artistInfo2": {} }))),
+                Err(_) => Ok(SubsonicResponse::ok(
+                    params.format,
+                    json!({ "artistInfo2": {} }),
+                )),
             }
         }
-        Err(_) => Ok(SubsonicResponse::ok(params.format, json!({ "artistInfo2": {} }))),
+        Err(_) => Ok(SubsonicResponse::ok(
+            params.format,
+            json!({ "artistInfo2": {} }),
+        )),
     }
 }
 
@@ -407,7 +511,11 @@ pub async fn get_chat_messages(
     State(state): State<AppState>,
     params: SubsonicParams,
 ) -> Result<impl IntoResponse, FugueError> {
-    let since: u64 = params.raw.get("since").and_then(|v| v.parse().ok()).unwrap_or(3600);
+    let since: u64 = params
+        .raw
+        .get("since")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3600);
     debug!("getChatMessages since={}s", since);
 
     let messages = crate::social::activity::get_chat_messages(state.db(), since).await?;
@@ -444,13 +552,8 @@ pub async fn add_chat_message(
 
     // Store locally
     let node_id = state.node_id().unwrap_or_else(|| "local".into());
-    crate::social::activity::add_chat_message(
-        state.db(),
-        &node_id,
-        &auth.username,
-        message,
-    )
-    .await?;
+    crate::social::activity::add_chat_message(state.db(), &node_id, &auth.username, message)
+        .await?;
 
     // Broadcast to friends if social is enabled
     if let Some(social) = state.social() {

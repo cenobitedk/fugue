@@ -32,9 +32,7 @@ pub async fn set_now_playing(
 }
 
 /// Get all currently playing entries (local + friends), excluding stale entries (>10 min).
-pub async fn get_now_playing(
-    db: &SqlitePool,
-) -> Result<Vec<serde_json::Value>, FugueError> {
+pub async fn get_now_playing(db: &SqlitePool) -> Result<Vec<serde_json::Value>, FugueError> {
     let rows: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT user_name, node_id, track_json FROM now_playing
          WHERE updated_at > datetime('now', '-10 minutes')
@@ -80,14 +78,12 @@ pub async fn add_chat_message(
     user_name: &str,
     message: &str,
 ) -> Result<(), FugueError> {
-    sqlx::query(
-        "INSERT INTO chat_messages (node_id, user_name, message) VALUES (?, ?, ?)",
-    )
-    .bind(node_id)
-    .bind(user_name)
-    .bind(message)
-    .execute(db)
-    .await?;
+    sqlx::query("INSERT INTO chat_messages (node_id, user_name, message) VALUES (?, ?, ?)")
+        .bind(node_id)
+        .bind(user_name)
+        .bind(message)
+        .execute(db)
+        .await?;
 
     debug!("social: chat message from {}@{}", user_name, node_id);
     Ok(())

@@ -16,9 +16,7 @@ pub enum GossipMessage {
         track: serde_json::Value,
     },
     /// A user stopped playing.
-    StoppedPlaying {
-        display_name: String,
-    },
+    StoppedPlaying { display_name: String },
     /// Chat message.
     Chat {
         display_name: String,
@@ -32,9 +30,7 @@ pub enum GossipMessage {
         track_count: i64,
     },
     /// Collaborative playlist operation (legacy, kept for compat).
-    Playlist {
-        op: PlaylistOp,
-    },
+    Playlist { op: PlaylistOp },
     /// CRDT sync: send operations for a collaborative playlist.
     CrdtSync {
         playlist_id: String,
@@ -42,7 +38,6 @@ pub enum GossipMessage {
     },
 
     // ── Party mode ──────────────────────────────────────────────
-
     /// Host created a new party session.
     PartyCreate {
         session_id: String,

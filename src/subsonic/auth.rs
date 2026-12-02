@@ -133,26 +133,25 @@ fn verify_token(password: &str, salt: &str, token: &str) -> bool {
 
 /// Verify an API key against stored keys in the database.
 async fn verify_api_key(state: &AppState, api_key: &str) -> Result<AuthenticatedUser, FugueError> {
-    use sha2::{Sha256, Digest as Sha2Digest};
+    use sha2::{Digest as Sha2Digest, Sha256};
     let mut hasher = Sha256::new();
     hasher.update(api_key.as_bytes());
     let key_hash = hex::encode(hasher.finalize());
 
-    let row: Option<(String, )> = sqlx::query_as(
-        "SELECT username FROM api_keys WHERE key_hash = ?",
-    )
-    .bind(&key_hash)
-    .fetch_optional(state.db())
-    .await
-    .map_err(|_| FugueError::AuthFailed)?;
+    let row: Option<(String,)> = sqlx::query_as("SELECT username FROM api_keys WHERE key_hash = ?")
+        .bind(&key_hash)
+        .fetch_optional(state.db())
+        .await
+        .map_err(|_| FugueError::AuthFailed)?;
 
     match row {
         Some((username,)) => {
             // Update last_used
-            let _ = sqlx::query("UPDATE api_keys SET last_used = datetime('now') WHERE key_hash = ?")
-                .bind(&key_hash)
-                .execute(state.db())
-                .await;
+            let _ =
+                sqlx::query("UPDATE api_keys SET last_used = datetime('now') WHERE key_hash = ?")
+                    .bind(&key_hash)
+                    .execute(state.db())
+                    .await;
             debug!("auth ok user={} method=apiKey", username);
             Ok(AuthenticatedUser { username })
         }
@@ -169,7 +168,7 @@ pub async fn create_api_key(
     username: &str,
     label: &str,
 ) -> Result<String, FugueError> {
-    use sha2::{Sha256, Digest as Sha2Digest};
+    use sha2::{Digest as Sha2Digest, Sha256};
 
     // Generate a random key
     let key_bytes: [u8; 32] = rand::random();

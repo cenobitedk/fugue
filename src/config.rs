@@ -62,6 +62,10 @@ pub struct BackendConfig {
     pub password: String,
     #[serde(default)]
     pub weight: i32,
+    /// `bandcamp` forces the Bandcamp accommodations. `none` disables
+    /// auto-detection. Unset detects `bandcamp.com`.
+    #[serde(default)]
+    pub quirks: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -153,9 +157,9 @@ fn default_preferred_format() -> String {
 impl Default for StreamingConfig {
     fn default() -> Self {
         Self {
-            max_serve_bitrate: 0,        // no limit
+            max_serve_bitrate: 0, // no limit
             serve_format: default_serve_format(),
-            preferred_bitrate: 0,         // auto
+            preferred_bitrate: 0, // auto
             preferred_format: default_preferred_format(),
         }
     }

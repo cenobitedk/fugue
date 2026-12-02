@@ -54,6 +54,14 @@ pub fn merge_artist_indexes(responses: Vec<(usize, Value)>) -> Value {
     let mut index_map: BTreeMap<String, Vec<Value>> = BTreeMap::new();
 
     for (backend_idx, mut resp) in responses {
+        // Bandcamp returns the artist index under `index` / `indexes`, not `artists`.
+        if resp.get("artists").is_none() {
+            if let Some(indexes) = resp.get("indexes").cloned() {
+                if let Some(obj) = resp.as_object_mut() {
+                    obj.insert("artists".into(), indexes);
+                }
+            }
+        }
         if let Some(artists) = resp.get_mut("artists") {
             artists.namespace_ids(backend_idx);
             if let Some(indexes) = artists.get_mut("index") {
@@ -157,11 +165,7 @@ pub fn merge_album_lists(
     }
 
     // Apply offset and size
-    let paginated: Vec<Value> = all_albums
-        .into_iter()
-        .skip(offset)
-        .take(size)
-        .collect();
+    let paginated: Vec<Value> = all_albums.into_iter().skip(offset).take(size).collect();
 
     serde_json::json!({
         "albumList2": {

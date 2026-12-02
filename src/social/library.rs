@@ -12,11 +12,10 @@ pub async fn build_library_summary(db: &SqlitePool) -> Result<serde_json::Value,
     let (artist_count, album_count, track_count) = cache_db::cache_stats(db).await?;
 
     // Get all artists (just names and IDs for the summary)
-    let artists: Vec<(String, String)> = sqlx::query_as(
-        "SELECT id, name FROM artists ORDER BY name_norm",
-    )
-    .fetch_all(db)
-    .await?;
+    let artists: Vec<(String, String)> =
+        sqlx::query_as("SELECT id, name FROM artists ORDER BY name_norm")
+            .fetch_all(db)
+            .await?;
 
     let artist_list: Vec<serde_json::Value> = artists
         .into_iter()
@@ -29,11 +28,10 @@ pub async fn build_library_summary(db: &SqlitePool) -> Result<serde_json::Value,
         .collect();
 
     // Get all albums (summary)
-    let albums: Vec<(String, String, Option<String>, Option<i64>)> = sqlx::query_as(
-        "SELECT id, name, artist, year FROM albums ORDER BY name_norm",
-    )
-    .fetch_all(db)
-    .await?;
+    let albums: Vec<(String, String, Option<String>, Option<i64>)> =
+        sqlx::query_as("SELECT id, name, artist, year FROM albums ORDER BY name_norm")
+            .fetch_all(db)
+            .await?;
 
     let album_list: Vec<serde_json::Value> = albums
         .into_iter()
@@ -97,12 +95,10 @@ pub async fn get_friend_library(
     db: &SqlitePool,
     friend_node_id: &str,
 ) -> Result<Option<serde_json::Value>, FugueError> {
-    let row: Option<(String,)> = sqlx::query_as(
-        "SELECT value FROM cache_meta WHERE key = ?",
-    )
-    .bind(format!("friend_library_{}", friend_node_id))
-    .fetch_optional(db)
-    .await?;
+    let row: Option<(String,)> = sqlx::query_as("SELECT value FROM cache_meta WHERE key = ?")
+        .bind(format!("friend_library_{}", friend_node_id))
+        .fetch_optional(db)
+        .await?;
 
     match row {
         Some((json_str,)) => {

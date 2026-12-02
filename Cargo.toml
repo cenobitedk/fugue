@@ -1,8 +1,8 @@
 [package]
 name = "fugue"
-version = "0.1.6"
+version = "0.1.7"
 edition = "2021"
-description = "Smart Subsonic API proxy that merges multiple Navidrome instances"
+description = "Smart Subsonic API proxy that merges Navidrome, Jellyfin, and Bandcamp"
 
 [dependencies]
 axum = { version = "0.8", features = ["macros"] }

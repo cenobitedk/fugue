@@ -43,7 +43,10 @@ pub async fn get_artists(
     if any_cache_fresh(&state).await {
         let artists = cache_db::get_all_artists_deduped(state.db()).await?;
         if !artists.is_empty() {
-            debug!("getArtists serving from cache ({} artists, deduped)", artists.len());
+            debug!(
+                "getArtists serving from cache ({} artists, deduped)",
+                artists.len()
+            );
             let indexed = build_artist_index(&artists);
             return Ok(SubsonicResponse::ok(params.format, indexed));
         }
@@ -93,13 +96,10 @@ pub async fn get_artist(
     State(state): State<AppState>,
     params: SubsonicParams,
 ) -> Result<impl IntoResponse, FugueError> {
-    let id = params
-        .raw
-        .get("id")
-        .ok_or_else(|| FugueError::Subsonic {
-            code: 10,
-            message: "Missing required parameter: id".into(),
-        })?;
+    let id = params.raw.get("id").ok_or_else(|| FugueError::Subsonic {
+        code: 10,
+        message: "Missing required parameter: id".into(),
+    })?;
 
     // Check if the same artist exists on multiple backends
     let sibling_ids = cache_db::find_artist_ids_by_name(state.db(), id).await?;
@@ -201,13 +201,10 @@ pub async fn get_album(
     State(state): State<AppState>,
     params: SubsonicParams,
 ) -> Result<impl IntoResponse, FugueError> {
-    let id = params
-        .raw
-        .get("id")
-        .ok_or_else(|| FugueError::Subsonic {
-            code: 10,
-            message: "Missing required parameter: id".into(),
-        })?;
+    let id = params.raw.get("id").ok_or_else(|| FugueError::Subsonic {
+        code: 10,
+        message: "Missing required parameter: id".into(),
+    })?;
 
     let (backend, original_id) = route_to_backend(&state, id)?;
     debug!("getAlbum id={} -> backend={}", id, backend.name);
@@ -224,13 +221,10 @@ pub async fn get_song(
     State(state): State<AppState>,
     params: SubsonicParams,
 ) -> Result<impl IntoResponse, FugueError> {
-    let id = params
-        .raw
-        .get("id")
-        .ok_or_else(|| FugueError::Subsonic {
-            code: 10,
-            message: "Missing required parameter: id".into(),
-        })?;
+    let id = params.raw.get("id").ok_or_else(|| FugueError::Subsonic {
+        code: 10,
+        message: "Missing required parameter: id".into(),
+    })?;
 
     let (backend, original_id) = route_to_backend(&state, id)?;
     debug!("getSong id={} -> backend={}", id, backend.name);
@@ -254,11 +248,24 @@ pub async fn get_genres(
     let mut genre_map: HashMap<String, (u64, u64)> = HashMap::new();
 
     for (_, resp) in results {
-        if let Some(genres) = resp.get("genres").and_then(|g| g.get("genre")).and_then(|g| g.as_array()) {
+        if let Some(genres) = resp
+            .get("genres")
+            .and_then(|g| g.get("genre"))
+            .and_then(|g| g.as_array())
+        {
             for genre in genres {
-                let name = genre.get("value").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+                let name = genre
+                    .get("value")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| genre.get("name").and_then(|v| v.as_str()))
+                    .unwrap_or_default()
+                    .to_string();
                 let song_count = genre.get("songCount").and_then(|c| c.as_u64()).unwrap_or(0);
-                let album_count = genre.get("albumCount").and_then(|c| c.as_u64()).unwrap_or(0);
+                let album_count = genre
+                    .get("albumCount")
+                    .and_then(|c| c.as_u64())
+                    .unwrap_or(0);
                 let entry = genre_map.entry(name).or_insert((0, 0));
                 entry.0 += song_count;
                 entry.1 += album_count;
@@ -271,6 +278,7 @@ pub async fn get_genres(
         .map(|(name, (songs, albums))| {
             json!({
                 "value": name,
+                "name": name,
                 "songCount": songs,
                 "albumCount": albums,
             })
@@ -308,16 +316,18 @@ fn build_artist_index(artists: &[serde_json::Value]) -> serde_json::Value {
     let mut index_map: BTreeMap<String, Vec<serde_json::Value>> = BTreeMap::new();
 
     for artist in artists {
-        let name = artist
-            .get("name")
-            .and_then(|n| n.as_str())
-            .unwrap_or("#");
+        let name = artist.get("name").and_then(|n| n.as_str()).unwrap_or("#");
         let letter = name
             .chars()
             .next()
             .map(|c| c.to_uppercase().to_string())
             .unwrap_or_else(|| "#".into());
-        let key = if letter.chars().next().map(|c| c.is_alphabetic()).unwrap_or(false) {
+        let key = if letter
+            .chars()
+            .next()
+            .map(|c| c.is_alphabetic())
+            .unwrap_or(false)
+        {
             letter
         } else {
             "#".into()

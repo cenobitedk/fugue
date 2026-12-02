@@ -115,7 +115,10 @@ impl FollowingSession {
         if self.clock_samples.len() >= 10 {
             self.clock_samples.pop_front();
         }
-        self.clock_samples.push_back(ClockSample { offset_ms: offset, rtt_ms: rtt });
+        self.clock_samples.push_back(ClockSample {
+            offset_ms: offset,
+            rtt_ms: rtt,
+        });
 
         // Weighted median: prefer low-RTT samples (less jitter).
         // Sort by offset, weight inversely by RTT.
@@ -126,8 +129,10 @@ impl FollowingSession {
         } else {
             self.rtt_ms = (self.rtt_ms * 7 + rtt * 3) / 10;
         }
-        debug!("clock: offset={}ms rtt={}ms (sample: offset={}ms rtt={}ms)",
-            self.clock_offset_ms, self.rtt_ms, offset, rtt);
+        debug!(
+            "clock: offset={}ms rtt={}ms (sample: offset={}ms rtt={}ms)",
+            self.clock_offset_ms, self.rtt_ms, offset, rtt
+        );
     }
 
     /// Legacy: update from one-way timestamp (gossip path, less accurate).
@@ -199,12 +204,7 @@ impl PartyState {
     }
 
     /// Start following a session.
-    pub fn follow(
-        &mut self,
-        session_id: String,
-        host_node_id: String,
-        host_name: String,
-    ) {
+    pub fn follow(&mut self, session_id: String, host_node_id: String, host_name: String) {
         self.hosting = None; // can't host while following
         self.following = Some(FollowingSession::new(session_id, host_node_id, host_name));
     }
@@ -217,7 +217,11 @@ impl PartyState {
     /// Record or refresh a remote party seen via gossip.
     pub fn touch_active_party(&mut self, session_id: &str, host_name: &str, host_node_id: &str) {
         let now = now_ms();
-        if let Some(p) = self.active_parties.iter_mut().find(|p| p.session_id == session_id) {
+        if let Some(p) = self
+            .active_parties
+            .iter_mut()
+            .find(|p| p.session_id == session_id)
+        {
             p.last_seen_ms = now;
             p.host_name = host_name.to_string();
         } else {
@@ -317,15 +321,17 @@ fn weighted_median(samples: &VecDeque<ClockSample>) -> i64 {
 pub async fn resolve_track(db: &SqlitePool, track: &PartyTrack) -> Option<String> {
     // Strategy 1: dedup fingerprint
     if let Some(ref fp) = track.fingerprint {
-        let row: Option<(String,)> = sqlx::query_as(
-            "SELECT canonical_id FROM dedup_groups WHERE fingerprint = ?",
-        )
-        .bind(fp)
-        .fetch_optional(db)
-        .await
-        .ok()?;
+        let row: Option<(String,)> =
+            sqlx::query_as("SELECT canonical_id FROM dedup_groups WHERE fingerprint = ?")
+                .bind(fp)
+                .fetch_optional(db)
+                .await
+                .ok()?;
         if let Some((canonical_id,)) = row {
-            debug!("party: resolved track by fingerprint: {} → {}", fp, canonical_id);
+            debug!(
+                "party: resolved track by fingerprint: {} → {}",
+                fp, canonical_id
+            );
             return Some(canonical_id);
         }
     }
@@ -421,11 +427,20 @@ mod tests {
         // Empty → 0
         assert_eq!(weighted_median(&samples), 0);
         // Single sample
-        samples.push_back(ClockSample { offset_ms: 100, rtt_ms: 10 });
+        samples.push_back(ClockSample {
+            offset_ms: 100,
+            rtt_ms: 10,
+        });
         assert_eq!(weighted_median(&samples), 100);
         // Low-RTT sample should be preferred
-        samples.push_back(ClockSample { offset_ms: 50, rtt_ms: 1 });
-        samples.push_back(ClockSample { offset_ms: 200, rtt_ms: 100 });
+        samples.push_back(ClockSample {
+            offset_ms: 50,
+            rtt_ms: 1,
+        });
+        samples.push_back(ClockSample {
+            offset_ms: 200,
+            rtt_ms: 100,
+        });
         // 50 has weight 0.5, 100 has weight ~0.09, 200 has weight ~0.01
         // sorted by offset: 50 (w=0.5), 100 (w=0.09), 200 (w=0.01)
         // total ≈ 0.6, half ≈ 0.3. Cumulative passes half at offset=50
@@ -434,11 +449,7 @@ mod tests {
 
     #[test]
     fn test_ntp_clock_offset() {
-        let mut session = FollowingSession::new(
-            "test".into(),
-            "node1".into(),
-            "Alice".into(),
-        );
+        let mut session = FollowingSession::new("test".into(), "node1".into(), "Alice".into());
         assert_eq!(session.clock_offset_ms, 0);
 
         // Simulate NTP: host clock is 50ms ahead, 10ms network each way

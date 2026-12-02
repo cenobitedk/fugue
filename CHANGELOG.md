@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-02
+
+Fork of [andvision/fugue](https://github.com/andvision/fugue) with accommodations for [Bandcamp's Subsonic beta](https://github.com/cenobitedk/bandcamp-subsonic-spec), so one client can browse Jellyfin (via Subfin) and a Bandcamp collection together.
+
+### Added
+
+- Detect Bandcamp backends from the server URL, or set `quirks = "bandcamp"`
+- Send the `.view` suffix Bandcamp requires on playlist methods
+- Check Bandcamp logins with `getLicense` instead of `ping`
+- Normalize Bandcamp dates to ISO 8601 so "newest" sorts next to Jellyfin
+- Repair `getIndexes` so the artist index is under `indexes` and `artists`
+- Skip a full Bandcamp recrawl when the artist/album fingerprint is unchanged
+- Map `getAlbumList`, `search2`, `getStarred2`, and `download` onto methods Bandcamp implements
+- Serve random Bandcamp songs from the local cache
+- Follow Bandcamp's stream and cover-art redirects, and forward `Range`
+
 ## [0.1.6](https://github.com/mrboatsman/fugue/compare/v0.1.5...v0.1.6) - 2026-04-09
 
 ### Added

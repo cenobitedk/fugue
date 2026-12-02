@@ -24,13 +24,32 @@ pub async fn star(
         // Auto-star the parent album so it appears in getAlbumList2?type=starred
         match route_to_backend(&state, id) {
             Ok((backend, original_id)) => {
-                match backend.request_json("getSong", &[("id", &original_id)]).await {
+                match backend
+                    .request_json("getSong", &[("id", &original_id)])
+                    .await
+                {
                     Ok(resp) => {
-                        debug!("star getSong response keys={:?}", resp.as_object().map(|o| o.keys().collect::<Vec<_>>()));
-                        if let Some(album_id) = resp.get("song").and_then(|s| s.get("albumId")).and_then(|a| a.as_str()) {
+                        debug!(
+                            "star getSong response keys={:?}",
+                            resp.as_object().map(|o| o.keys().collect::<Vec<_>>())
+                        );
+                        if let Some(album_id) = resp
+                            .get("song")
+                            .and_then(|s| s.get("albumId"))
+                            .and_then(|a| a.as_str())
+                        {
                             let namespaced_album_id = crate::id::encode_id(backend.index, album_id);
-                            debug!("star auto-starring parent album={} for id={}", namespaced_album_id, id);
-                            favorites_db::star(state.db(), &auth.username, &namespaced_album_id, "album").await?;
+                            debug!(
+                                "star auto-starring parent album={} for id={}",
+                                namespaced_album_id, id
+                            );
+                            favorites_db::star(
+                                state.db(),
+                                &auth.username,
+                                &namespaced_album_id,
+                                "album",
+                            )
+                            .await?;
                         } else {
                             debug!("star no albumId found in getSong response for id={}", id);
                         }
@@ -141,7 +160,10 @@ async fn resolve_items(
             continue;
         };
 
-        match backend.request_json(endpoint, &[("id", &original_id)]).await {
+        match backend
+            .request_json(endpoint, &[("id", &original_id)])
+            .await
+        {
             Ok(mut resp) => {
                 resp.namespace_ids(backend.index);
                 if let Some(mut item) = resp.get(response_key).cloned() {
@@ -164,17 +186,21 @@ pub async fn set_rating(
     State(state): State<AppState>,
     params: SubsonicParams,
 ) -> Result<impl IntoResponse, FugueError> {
-    let id = params
+    let id = params.raw.get("id").ok_or_else(|| FugueError::Subsonic {
+        code: 10,
+        message: "Missing required parameter: id".into(),
+    })?;
+    let rating = params
         .raw
-        .get("id")
-        .ok_or_else(|| FugueError::Subsonic {
-            code: 10,
-            message: "Missing required parameter: id".into(),
-        })?;
-    let rating = params.raw.get("rating").cloned().unwrap_or_else(|| "0".into());
+        .get("rating")
+        .cloned()
+        .unwrap_or_else(|| "0".into());
 
     let (backend, original_id) = route_to_backend(&state, id)?;
-    debug!("setRating id={} rating={} -> backend={}", id, rating, backend.name);
+    debug!(
+        "setRating id={} rating={} -> backend={}",
+        id, rating, backend.name
+    );
     backend
         .request_json("setRating", &[("id", &original_id), ("rating", &rating)])
         .await?;
@@ -187,13 +213,10 @@ pub async fn scrobble(
     State(state): State<AppState>,
     params: SubsonicParams,
 ) -> Result<impl IntoResponse, FugueError> {
-    let id = params
-        .raw
-        .get("id")
-        .ok_or_else(|| FugueError::Subsonic {
-            code: 10,
-            message: "Missing required parameter: id".into(),
-        })?;
+    let id = params.raw.get("id").ok_or_else(|| FugueError::Subsonic {
+        code: 10,
+        message: "Missing required parameter: id".into(),
+    })?;
 
     let (backend, original_id) = route_to_backend(&state, id)?;
     debug!("scrobble id={} -> backend={}", id, backend.name);
@@ -209,12 +232,19 @@ pub async fn scrobble(
     backend.request_json("scrobble", &extra).await?;
 
     // Broadcast now-playing to friends if social is enabled and this is a "now playing" scrobble
-    let is_submission = params.raw.get("submission").map(|s| s == "true").unwrap_or(true);
+    let is_submission = params
+        .raw
+        .get("submission")
+        .map(|s| s == "true")
+        .unwrap_or(true);
     if !is_submission {
         // submission=false means "now playing" (not a final scrobble)
         if let Some(social) = state.social() {
             // Fetch track info for the broadcast
-            if let Ok(mut song_resp) = backend.request_json("getSong", &[("id", &original_id)]).await {
+            if let Ok(mut song_resp) = backend
+                .request_json("getSong", &[("id", &original_id)])
+                .await
+            {
                 song_resp.namespace_ids(backend.index);
                 if let Some(song) = song_resp.get("song") {
                     social.broadcast_now_playing(song).await;

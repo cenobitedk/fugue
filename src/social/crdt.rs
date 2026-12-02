@@ -67,9 +67,16 @@ pub struct CrdtOp {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind")]
 pub enum CrdtOpKind {
-    AddTrack { track: CollabTrack },
-    RemoveTrack { track_id: String, owner_node: String },
-    SetName { name: String },
+    AddTrack {
+        track: CollabTrack,
+    },
+    RemoveTrack {
+        track_id: String,
+        owner_node: String,
+    },
+    SetName {
+        name: String,
+    },
 }
 
 /// Get the current Lamport clock for this node on a playlist, then increment it.
@@ -79,23 +86,18 @@ pub async fn next_timestamp(
     _node_id: &str,
 ) -> Result<u64, FugueError> {
     // Get max timestamp we've seen for this playlist
-    let row: Option<(i64,)> = sqlx::query_as(
-        "SELECT MAX(timestamp) FROM crdt_ops WHERE playlist_id = ?",
-    )
-    .bind(playlist_id)
-    .fetch_optional(db)
-    .await?;
+    let row: Option<(i64,)> =
+        sqlx::query_as("SELECT MAX(timestamp) FROM crdt_ops WHERE playlist_id = ?")
+            .bind(playlist_id)
+            .fetch_optional(db)
+            .await?;
 
     let current = row.and_then(|(t,)| Some(t)).unwrap_or(0) as u64;
     Ok(current + 1)
 }
 
 /// Store an operation (idempotent — ignores duplicates by op_id).
-pub async fn store_op(
-    db: &SqlitePool,
-    playlist_id: &str,
-    op: &CrdtOp,
-) -> Result<bool, FugueError> {
+pub async fn store_op(db: &SqlitePool, playlist_id: &str, op: &CrdtOp) -> Result<bool, FugueError> {
     let op_json = serde_json::to_string(&op.kind)
         .map_err(|e| FugueError::Internal(format!("serialize op: {e}")))?;
 
@@ -115,10 +117,7 @@ pub async fn store_op(
 }
 
 /// Get all operations for a playlist (for sync).
-pub async fn get_all_ops(
-    db: &SqlitePool,
-    playlist_id: &str,
-) -> Result<Vec<CrdtOp>, FugueError> {
+pub async fn get_all_ops(db: &SqlitePool, playlist_id: &str) -> Result<Vec<CrdtOp>, FugueError> {
     let rows: Vec<(String, i64, String, String)> = sqlx::query_as(
         "SELECT op_id, timestamp, origin_node, op_json FROM crdt_ops
          WHERE playlist_id = ? ORDER BY timestamp ASC",
@@ -160,7 +159,10 @@ pub async fn merge_ops(
     if new_count > 0 {
         // Rebuild the materialized playlist from the op log
         rebuild_playlist(db, playlist_id).await?;
-        debug!("crdt: merged {} new ops for playlist {}", new_count, playlist_id);
+        debug!(
+            "crdt: merged {} new ops for playlist {}",
+            new_count, playlist_id
+        );
     }
 
     Ok(new_count)
@@ -168,10 +170,7 @@ pub async fn merge_ops(
 
 /// Rebuild the materialized playlist tracks from the CRDT operation log.
 /// This is the "resolve" step: replay all ops to compute current state.
-pub async fn rebuild_playlist(
-    db: &SqlitePool,
-    playlist_id: &str,
-) -> Result<(), FugueError> {
+pub async fn rebuild_playlist(db: &SqlitePool, playlist_id: &str) -> Result<(), FugueError> {
     let ops = get_all_ops(db, playlist_id).await?;
 
     // Compute the current state by replaying ops
@@ -185,11 +184,16 @@ pub async fn rebuild_playlist(
                 let key = (track.track_id.clone(), track.owner_node.clone());
                 if !removed.contains(&key) {
                     // Remove existing entry with same key (re-add updates metadata)
-                    tracks.retain(|t| !(t.track_id == track.track_id && t.owner_node == track.owner_node));
+                    tracks.retain(|t| {
+                        !(t.track_id == track.track_id && t.owner_node == track.owner_node)
+                    });
                     tracks.push(track.clone());
                 }
             }
-            CrdtOpKind::RemoveTrack { track_id, owner_node } => {
+            CrdtOpKind::RemoveTrack {
+                track_id,
+                owner_node,
+            } => {
                 let key = (track_id.clone(), owner_node.clone());
                 removed.insert(key);
                 tracks.retain(|t| !(t.track_id == *track_id && t.owner_node == *owner_node));
@@ -226,13 +230,19 @@ pub async fn rebuild_playlist(
     }
 
     if let Some(name) = playlist_name {
-        sqlx::query("UPDATE collab_playlists SET name = ?, updated_at = datetime('now') WHERE id = ?")
-            .bind(&name)
-            .bind(playlist_id)
-            .execute(db)
-            .await?;
+        sqlx::query(
+            "UPDATE collab_playlists SET name = ?, updated_at = datetime('now') WHERE id = ?",
+        )
+        .bind(&name)
+        .bind(playlist_id)
+        .execute(db)
+        .await?;
     }
 
-    debug!("crdt: rebuilt playlist {} with {} tracks", playlist_id, tracks.len());
+    debug!(
+        "crdt: rebuilt playlist {} with {} tracks",
+        playlist_id,
+        tracks.len()
+    );
     Ok(())
 }

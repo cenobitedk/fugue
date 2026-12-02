@@ -111,12 +111,11 @@ pub async fn update_scores(
 ) -> Result<(), FugueError> {
     for (backend_idx, config_weight) in backend_weights {
         // Recompute scores for all members of this backend
-        let rows: Vec<(i64, Option<i64>, Option<String>)> = sqlx::query_as(
-            "SELECT id, bitrate, format FROM dedup_members WHERE backend_idx = ?",
-        )
-        .bind(*backend_idx as i64)
-        .fetch_all(db)
-        .await?;
+        let rows: Vec<(i64, Option<i64>, Option<String>)> =
+            sqlx::query_as("SELECT id, bitrate, format FROM dedup_members WHERE backend_idx = ?")
+                .bind(*backend_idx as i64)
+                .fetch_all(db)
+                .await?;
 
         for (id, bitrate, format) in rows {
             let base = compute_score(bitrate, format.as_deref(), *backend_idx);
@@ -129,6 +128,9 @@ pub async fn update_scores(
         }
     }
 
-    debug!("dedup resolver: scores updated for {} backends", backend_weights.len());
+    debug!(
+        "dedup resolver: scores updated for {} backends",
+        backend_weights.len()
+    );
     Ok(())
 }

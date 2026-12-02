@@ -1,4 +1,5 @@
 use axum::extract::State;
+use axum::http::HeaderMap;
 use axum::response::Response;
 use sqlx;
 use tracing::{debug, warn};
@@ -28,11 +29,19 @@ fn build_stream_params<'a>(
 
 /// Stream with fallback: for dedup IDs, try sources in health-adjusted score order.
 /// If the best source fails to stream, try the next one.
+fn range_header(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(axum::http::header::RANGE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
+}
+
 async fn stream_with_fallback(
     state: &AppState,
     id: &str,
     endpoint: &str,
     extra: &[(String, String)],
+    range: Option<&str>,
 ) -> Result<Response, FugueError> {
     // Check if this is a remote track (from a friend's collaborative playlist)
     if let Some((owner_node, remote_track_id)) = collab_playlist::decode_remote_track_id(id) {
@@ -42,9 +51,12 @@ async fn stream_with_fallback(
             debug!("stream collab track (ours) track={}", remote_track_id);
             let (backend, original_id) = route_to_backend(state, &remote_track_id)?;
             let params = build_stream_params(&original_id, extra);
-            return proxy_stream(backend, endpoint, &params).await;
+            return proxy_stream(backend, endpoint, &params, range).await;
         }
-        debug!("stream remote {} from node={} track={}", endpoint, owner_node, remote_track_id);
+        debug!(
+            "stream remote {} from node={} track={}",
+            endpoint, owner_node, remote_track_id
+        );
         return stream_from_friend(state, &owner_node, &remote_track_id, endpoint).await;
     }
 
@@ -69,7 +81,9 @@ async fn stream_with_fallback(
 
             let a_adjusted = a.score - (a_health.latency_ms as f64 * 0.1);
             let b_adjusted = b.score - (b_health.latency_ms as f64 * 0.1);
-            b_adjusted.partial_cmp(&a_adjusted).unwrap_or(std::cmp::Ordering::Equal)
+            b_adjusted
+                .partial_cmp(&a_adjusted)
+                .unwrap_or(std::cmp::Ordering::Equal)
         });
 
         // Try each source, fall back on stream failure
@@ -86,10 +100,13 @@ async fn stream_with_fallback(
             );
 
             let params = build_stream_params(&original_id, extra);
-            match proxy_stream(backend, endpoint, &params).await {
+            match proxy_stream(backend, endpoint, &params, range).await {
                 Ok(resp) => return Ok(resp),
                 Err(e) => {
-                    warn!("stream dedup backend={} failed, trying next: {}", backend.name, e);
+                    warn!(
+                        "stream dedup backend={} failed, trying next: {}",
+                        backend.name, e
+                    );
                     last_err = Some(e);
                 }
             }
@@ -102,30 +119,41 @@ async fn stream_with_fallback(
         debug!("stream id={} -> backend={}", id, backend.name);
         let params = build_stream_params(&original_id, extra);
 
-        match proxy_stream(backend, endpoint, &params).await {
+        match proxy_stream(backend, endpoint, &params, range).await {
             Ok(resp) => Ok(resp),
             Err(e) => {
                 // Primary backend failed — check if this track has dedup siblings
-                warn!("stream backend={} failed: {}, checking dedup fallback", backend.name, e);
+                warn!(
+                    "stream backend={} failed: {}, checking dedup fallback",
+                    backend.name, e
+                );
 
                 if let Ok(Some(dedup_members)) = find_dedup_siblings(state, id).await {
                     for sibling_id in &dedup_members {
                         if sibling_id == id {
                             continue;
                         }
-                        let Ok((sib_backend, sib_original_id)) = route_to_backend(state, sibling_id) else {
+                        let Ok((sib_backend, sib_original_id)) =
+                            route_to_backend(state, sibling_id)
+                        else {
                             continue;
                         };
                         if !state.health().is_available(sib_backend.index) {
-                            debug!("stream dedup fallback skipping unavailable backend={}", sib_backend.name);
+                            debug!(
+                                "stream dedup fallback skipping unavailable backend={}",
+                                sib_backend.name
+                            );
                             continue;
                         }
                         debug!("stream dedup fallback trying backend={}", sib_backend.name);
                         let sib_params = build_stream_params(&sib_original_id, extra);
-                        match proxy_stream(sib_backend, endpoint, &sib_params).await {
+                        match proxy_stream(sib_backend, endpoint, &sib_params, range).await {
                             Ok(resp) => return Ok(resp),
                             Err(e2) => {
-                                warn!("stream dedup fallback backend={} also failed: {}", sib_backend.name, e2);
+                                warn!(
+                                    "stream dedup fallback backend={} also failed: {}",
+                                    sib_backend.name, e2
+                                );
                             }
                         }
                     }
@@ -162,15 +190,13 @@ async fn find_dedup_siblings(
 pub async fn stream(
     _auth: AuthenticatedUser,
     State(state): State<AppState>,
+    headers: HeaderMap,
     params: SubsonicParams,
 ) -> Result<Response, FugueError> {
-    let id = params
-        .raw
-        .get("id")
-        .ok_or_else(|| FugueError::Subsonic {
-            code: 10,
-            message: "Missing required parameter: id".into(),
-        })?;
+    let id = params.raw.get("id").ok_or_else(|| FugueError::Subsonic {
+        code: 10,
+        message: "Missing required parameter: id".into(),
+    })?;
 
     let mut extra = Vec::new();
     if let Some(v) = params.raw.get("maxBitRate") {
@@ -186,44 +212,43 @@ pub async fn stream(
         extra.push(("estimatedContentLength".into(), v.clone()));
     }
 
-    stream_with_fallback(&state, id, "stream", &extra).await
+    let range = range_header(&headers);
+    stream_with_fallback(&state, id, "stream", &extra, range.as_deref()).await
 }
 
 pub async fn download(
     _auth: AuthenticatedUser,
     State(state): State<AppState>,
+    headers: HeaderMap,
     params: SubsonicParams,
 ) -> Result<Response, FugueError> {
-    let id = params
-        .raw
-        .get("id")
-        .ok_or_else(|| FugueError::Subsonic {
-            code: 10,
-            message: "Missing required parameter: id".into(),
-        })?;
+    let id = params.raw.get("id").ok_or_else(|| FugueError::Subsonic {
+        code: 10,
+        message: "Missing required parameter: id".into(),
+    })?;
 
-    stream_with_fallback(&state, id, "download", &[]).await
+    let range = range_header(&headers);
+    stream_with_fallback(&state, id, "download", &[], range.as_deref()).await
 }
 
 pub async fn get_cover_art(
     _auth: AuthenticatedUser,
     State(state): State<AppState>,
+    headers: HeaderMap,
     params: SubsonicParams,
 ) -> Result<Response, FugueError> {
-    let id = params
-        .raw
-        .get("id")
-        .ok_or_else(|| FugueError::Subsonic {
-            code: 10,
-            message: "Missing required parameter: id".into(),
-        })?;
+    let id = params.raw.get("id").ok_or_else(|| FugueError::Subsonic {
+        code: 10,
+        message: "Missing required parameter: id".into(),
+    })?;
 
     let mut extra = Vec::new();
     if let Some(v) = params.raw.get("size") {
         extra.push(("size".into(), v.clone()));
     }
 
-    stream_with_fallback(&state, id, "getCoverArt", &extra).await
+    let range = range_header(&headers);
+    stream_with_fallback(&state, id, "getCoverArt", &extra, range.as_deref()).await
 }
 
 /// Stream a track from a friend's Fugue node via Iroh QUIC.
@@ -237,7 +262,10 @@ async fn stream_from_friend(
         FugueError::Internal("Social not enabled — cannot stream from friend".into())
     })?;
 
-    debug!("stream_from_friend connecting to {} for track {}", owner_node, track_id);
+    debug!(
+        "stream_from_friend connecting to {} for track {}",
+        owner_node, track_id
+    );
 
     // Look up the friend's ticket to get their full address (relay + direct IPs)
     let friend = crate::social::friends::list_friends(state.db())
@@ -252,21 +280,30 @@ async fn stream_from_friend(
                 let memory_lookup = iroh::address_lookup::MemoryLookup::default();
                 memory_lookup.add_endpoint_info(addr.clone());
                 endpoint.address_lookup().add(memory_lookup);
-                debug!("stream_from_friend registered friend address with {} addrs", addr.addrs.len());
+                debug!(
+                    "stream_from_friend registered friend address with {} addrs",
+                    addr.addrs.len()
+                );
                 addr
             }
             Err(_) => {
-                let node_id: iroh::PublicKey = owner_node
-                    .parse()
-                    .map_err(|_| FugueError::Internal(format!("Invalid friend node ID: {owner_node}")))?;
-                iroh_base::EndpointAddr { id: node_id, addrs: Default::default() }
+                let node_id: iroh::PublicKey = owner_node.parse().map_err(|_| {
+                    FugueError::Internal(format!("Invalid friend node ID: {owner_node}"))
+                })?;
+                iroh_base::EndpointAddr {
+                    id: node_id,
+                    addrs: Default::default(),
+                }
             }
         }
     } else {
         let node_id: iroh::PublicKey = owner_node
             .parse()
             .map_err(|_| FugueError::Internal(format!("Invalid friend node ID: {owner_node}")))?;
-        iroh_base::EndpointAddr { id: node_id, addrs: Default::default() }
+        iroh_base::EndpointAddr {
+            id: node_id,
+            addrs: Default::default(),
+        }
     };
 
     debug!("stream_from_friend attempting QUIC connect...");
@@ -297,7 +334,7 @@ async fn stream_from_friend(
         let streaming_config = &state.config().social.streaming;
         let (max_bitrate, format) = bandwidth::select_quality(
             measured_kbps,
-            0,  // sender cap is applied on sender side
+            0, // sender cap is applied on sender side
             "raw",
             streaming_config.preferred_bitrate,
             &streaming_config.preferred_format,
@@ -318,7 +355,8 @@ async fn stream_from_friend(
     };
     let request_bytes = serde_json::to_vec(&request)
         .map_err(|e| FugueError::Internal(format!("serialize request: {e}")))?;
-    send.write_all(&request_bytes).await
+    send.write_all(&request_bytes)
+        .await
         .map_err(|e| FugueError::Backend(format!("write to friend: {e}")))?;
     send.finish()
         .map_err(|e| FugueError::Backend(format!("finish send: {e}")))?;
@@ -341,7 +379,10 @@ async fn stream_from_friend(
                 Ok(Some(n)) => {
                     buf.truncate(n);
                     counter.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
-                    Some((Ok::<_, std::io::Error>(bytes::Bytes::from(buf)), (recv, tracker, peer_id, start, counter)))
+                    Some((
+                        Ok::<_, std::io::Error>(bytes::Bytes::from(buf)),
+                        (recv, tracker, peer_id, start, counter),
+                    ))
                 }
                 Ok(None) => {
                     // Stream complete — update bandwidth measurement
@@ -378,4 +419,3 @@ async fn stream_from_friend(
         .body(body)
         .map_err(|e| FugueError::Internal(format!("build response: {e}")))?)
 }
-

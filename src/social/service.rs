@@ -50,8 +50,12 @@ pub async fn start(
                 // Register the full address (relay + direct IPs) so iroh can reach them
                 memory_lookup.add_endpoint_info(addr.clone());
                 bootstrap_peers.push(addr.id);
-                debug!("social: registered friend {} ({}) with {} addresses",
-                    f.name, addr.id, addr.addrs.len());
+                debug!(
+                    "social: registered friend {} ({}) with {} addresses",
+                    f.name,
+                    addr.id,
+                    addr.addrs.len()
+                );
             }
             Err(_) => {
                 if let Ok(pk) = f.public_key.parse() {
@@ -104,16 +108,26 @@ pub async fn start(
         loop {
             match receiver.next().await {
                 Some(Ok(Event::Received(msg))) => {
-                    debug!("social: gossip received {} bytes from {}", msg.content.len(), msg.delivered_from);
+                    debug!(
+                        "social: gossip received {} bytes from {}",
+                        msg.content.len(),
+                        msg.delivered_from
+                    );
                     let gossip_msg = GossipMessage::from_bytes(&msg.content);
                     if gossip_msg.is_none() {
-                        warn!("social: failed to deserialize gossip message ({} bytes)", msg.content.len());
+                        warn!(
+                            "social: failed to deserialize gossip message ({} bytes)",
+                            msg.content.len()
+                        );
                     }
                     if let Some(gossip_msg) = gossip_msg {
                         let node_id = msg.delivered_from.to_string();
                         // Push activity events to connected Moosic clients
                         match &gossip_msg {
-                            GossipMessage::NowPlaying { display_name, track } => {
+                            GossipMessage::NowPlaying {
+                                display_name,
+                                track,
+                            } => {
                                 let event = serde_json::json!({
                                     "type": "now_playing",
                                     "name": display_name,
@@ -131,9 +145,20 @@ pub async fn start(
                                 });
                                 let _ = event_tx_clone.send(event.to_string());
                             }
-                            GossipMessage::PartyCreate { session_id, display_name, node_id: host_node } => {
-                                info!("social: received PartyCreate from {} (session {})", display_name, session_id);
-                                party_state_clone.write().await.touch_active_party(session_id, display_name, host_node);
+                            GossipMessage::PartyCreate {
+                                session_id,
+                                display_name,
+                                node_id: host_node,
+                            } => {
+                                info!(
+                                    "social: received PartyCreate from {} (session {})",
+                                    display_name, session_id
+                                );
+                                party_state_clone.write().await.touch_active_party(
+                                    session_id,
+                                    display_name,
+                                    host_node,
+                                );
                                 let event = serde_json::json!({
                                     "type": "party_create",
                                     "session_id": session_id,
@@ -141,11 +166,19 @@ pub async fn start(
                                     "node_id": host_node,
                                 });
                                 match event_tx_clone.send(event.to_string()) {
-                                    Ok(n) => debug!("social: party_create event sent to {} receivers", n),
-                                    Err(_) => debug!("social: party_create event dropped (no receivers)"),
+                                    Ok(n) => {
+                                        debug!("social: party_create event sent to {} receivers", n)
+                                    }
+                                    Err(_) => {
+                                        debug!("social: party_create event dropped (no receivers)")
+                                    }
                                 }
                             }
-                            GossipMessage::PartyInvite { session_id, display_name, node_id: host_node } => {
+                            GossipMessage::PartyInvite {
+                                session_id,
+                                display_name,
+                                node_id: host_node,
+                            } => {
                                 let event = serde_json::json!({
                                     "type": "party_invite",
                                     "session_id": session_id,
@@ -154,7 +187,11 @@ pub async fn start(
                                 });
                                 let _ = event_tx_clone.send(event.to_string());
                             }
-                            GossipMessage::PartyJoin { session_id, display_name, node_id: joiner_node } => {
+                            GossipMessage::PartyJoin {
+                                session_id,
+                                display_name,
+                                node_id: joiner_node,
+                            } => {
                                 let mut ps = party_state_clone.write().await;
                                 ps.add_member(joiner_node, display_name);
 
@@ -162,16 +199,28 @@ pub async fn start(
                                 // state so the joiner gets the track immediately. The
                                 // party_join event below also triggers the DJ's Moosic
                                 // to broadcast the full queue.
-                                let initial_sync = ps.hosting.as_mut()
+                                let initial_sync = ps
+                                    .hosting
+                                    .as_mut()
                                     .filter(|h| h.session_id == *session_id)
                                     .map(|h| {
                                         h.seq += 1;
-                                        (h.session_id.clone(), h.seq, h.state, h.track.clone(), h.position_secs)
+                                        (
+                                            h.session_id.clone(),
+                                            h.seq,
+                                            h.state,
+                                            h.track.clone(),
+                                            h.position_secs,
+                                        )
                                     });
                                 drop(ps);
 
-                                if let Some((sid, seq, state, track, position_secs)) = initial_sync {
-                                    info!("social: new joiner {} — pushing current state (seq={})", display_name, seq);
+                                if let Some((sid, seq, state, track, position_secs)) = initial_sync
+                                {
+                                    info!(
+                                        "social: new joiner {} — pushing current state (seq={})",
+                                        display_name, seq
+                                    );
                                     let sync_msg = GossipMessage::PartySync {
                                         session_id: sid,
                                         seq,
@@ -180,7 +229,11 @@ pub async fn start(
                                         track,
                                         position_secs,
                                     };
-                                    let _ = handle_sender.lock().await.broadcast(sync_msg.to_bytes()).await;
+                                    let _ = handle_sender
+                                        .lock()
+                                        .await
+                                        .broadcast(sync_msg.to_bytes())
+                                        .await;
                                 }
 
                                 let event = serde_json::json!({
@@ -191,7 +244,11 @@ pub async fn start(
                                 });
                                 let _ = event_tx_clone.send(event.to_string());
                             }
-                            GossipMessage::PartyLeave { session_id, display_name, node_id: leaver_node } => {
+                            GossipMessage::PartyLeave {
+                                session_id,
+                                display_name,
+                                node_id: leaver_node,
+                            } => {
                                 party_state_clone.write().await.remove_member(leaver_node);
                                 let event = serde_json::json!({
                                     "type": "party_leave",
@@ -201,12 +258,19 @@ pub async fn start(
                                 });
                                 let _ = event_tx_clone.send(event.to_string());
                             }
-                            GossipMessage::PartyEnd { session_id, display_name } => {
+                            GossipMessage::PartyEnd {
+                                session_id,
+                                display_name,
+                            } => {
                                 // Remove from active parties + clear following if applicable
                                 {
                                     let mut ps = party_state_clone.write().await;
                                     ps.remove_active_party(session_id);
-                                    if ps.following.as_ref().map_or(false, |f| f.session_id == *session_id) {
+                                    if ps
+                                        .following
+                                        .as_ref()
+                                        .map_or(false, |f| f.session_id == *session_id)
+                                    {
                                         ps.unfollow();
                                     }
                                 }
@@ -218,19 +282,29 @@ pub async fn start(
                                 let _ = event_tx_clone.send(event.to_string());
                             }
                             GossipMessage::PartySync {
-                                session_id, seq, host_timestamp_ms, state, track, position_secs,
+                                session_id,
+                                seq,
+                                host_timestamp_ms,
+                                state,
+                                track,
+                                position_secs,
                             } => {
                                 info!("social: received PartySync seq={} from gossip", seq);
                                 let mut ps = party_state_clone.write().await;
                                 // Keep the active party list fresh from heartbeats.
                                 // Preserve existing host_name if known; fall back to node_id.
-                                let known_name = ps.active_parties.iter()
+                                let known_name = ps
+                                    .active_parties
+                                    .iter()
                                     .find(|p| p.session_id == *session_id)
                                     .map(|p| p.host_name.clone());
                                 let host_name = known_name.as_deref().unwrap_or(&node_id);
                                 ps.touch_active_party(session_id, host_name, &node_id);
                                 let should_emit = if let Some(ref mut f) = ps.following {
-                                    info!("social: following session={}, msg session={}, last_seq={}", f.session_id, session_id, f.last_seq);
+                                    info!(
+                                        "social: following session={}, msg session={}, last_seq={}",
+                                        f.session_id, session_id, f.last_seq
+                                    );
                                     if f.session_id == *session_id && *seq > f.last_seq {
                                         f.last_seq = *seq;
                                         f.update_clock_offset(*host_timestamp_ms);
@@ -247,7 +321,10 @@ pub async fn start(
                                     let remote_track = track.as_ref().map(|t| {
                                         let mut rt = t.clone();
                                         if !collab_playlist::is_remote_track_id(&rt.song_id) {
-                                            rt.song_id = collab_playlist::encode_remote_track_id(&node_id, &rt.song_id);
+                                            rt.song_id = collab_playlist::encode_remote_track_id(
+                                                &node_id,
+                                                &rt.song_id,
+                                            );
                                         }
                                         rt
                                     });
@@ -265,12 +342,23 @@ pub async fn start(
                                 }
                             }
                             GossipMessage::PartyQueueSync {
-                                session_id, seq, playlist, playlist_index,
-                                queue, queue_index, playing_from_queue,
+                                session_id,
+                                seq,
+                                playlist,
+                                playlist_index,
+                                queue,
+                                queue_index,
+                                playing_from_queue,
                             } => {
-                                info!("social: received PartyQueueSync seq={}, {} playlist tracks", seq, playlist.len());
+                                info!(
+                                    "social: received PartyQueueSync seq={}, {} playlist tracks",
+                                    seq,
+                                    playlist.len()
+                                );
                                 let ps = party_state_clone.read().await;
-                                let is_following = ps.following.as_ref()
+                                let is_following = ps
+                                    .following
+                                    .as_ref()
                                     .map_or(false, |f| f.session_id == *session_id);
                                 if !is_following {
                                     info!("social: not following this session, dropping PartyQueueSync");
@@ -280,7 +368,8 @@ pub async fn start(
                                     // Re-encode track IDs as remote IDs so the follower's
                                     // Fugue can route streaming back to the DJ's node via P2P.
                                     let dj_node = &node_id;
-                                    let remote_playlist = remap_party_tracks_remote(dj_node, &playlist);
+                                    let remote_playlist =
+                                        remap_party_tracks_remote(dj_node, &playlist);
                                     let remote_queue = remap_party_tracks_remote(dj_node, &queue);
                                     let event = serde_json::json!({
                                         "type": "party_queue_sync",
@@ -310,12 +399,11 @@ pub async fn start(
                     let _ = event_tx_clone.send(event.to_string());
 
                     // When a peer connects, sync all collab playlists
-                    let playlists: Vec<(String, String)> = sqlx::query_as(
-                        "SELECT id, name FROM collab_playlists",
-                    )
-                    .fetch_all(&db_clone)
-                    .await
-                    .unwrap_or_default();
+                    let playlists: Vec<(String, String)> =
+                        sqlx::query_as("SELECT id, name FROM collab_playlists")
+                            .fetch_all(&db_clone)
+                            .await
+                            .unwrap_or_default();
 
                     for (pid, pname) in playlists {
                         // Try CRDT ops first
@@ -325,12 +413,16 @@ pub async fn start(
                                 playlist_id: pid.clone(),
                                 ops,
                             };
-                            if let Err(e) = handle_sender.lock().await.broadcast(msg.to_bytes()).await {
+                            if let Err(e) =
+                                handle_sender.lock().await.broadcast(msg.to_bytes()).await
+                            {
                                 debug!("social: CRDT sync broadcast failed for {}: {}", pid, e);
                             }
                         } else {
                             // Fallback: send FullSync for playlists with no CRDT ops yet
-                            if let Ok(tracks) = collab_playlist::get_all_tracks(&db_clone, &pid).await {
+                            if let Ok(tracks) =
+                                collab_playlist::get_all_tracks(&db_clone, &pid).await
+                            {
                                 if !tracks.is_empty() {
                                     let msg = GossipMessage::Playlist {
                                         op: collab_playlist::PlaylistOp::FullSync {
@@ -339,8 +431,13 @@ pub async fn start(
                                             tracks,
                                         },
                                     };
-                                    if let Err(e) = handle_sender.lock().await.broadcast(msg.to_bytes()).await {
-                                        debug!("social: FullSync broadcast failed for {}: {}", pid, e);
+                                    if let Err(e) =
+                                        handle_sender.lock().await.broadcast(msg.to_bytes()).await
+                                    {
+                                        debug!(
+                                            "social: FullSync broadcast failed for {}: {}",
+                                            pid, e
+                                        );
                                     }
                                 }
                             }
@@ -399,7 +496,9 @@ pub async fn start(
                                     }
                                 } else if alpn == crate::social::node::FUGUE_ALPN {
                                     debug!("social: incoming fugue connection");
-                                    if let Err(e) = handle_connection(conn, &db, &backends, &party).await {
+                                    if let Err(e) =
+                                        handle_connection(conn, &db, &backends, &party).await
+                                    {
                                         debug!("social: fugue connection error: {}", e);
                                     }
                                 } else if alpn == crate::social::node::SUBSONIC_ALPN {
@@ -425,7 +524,10 @@ pub async fn start(
                                         debug!("social: subsonic bridge not configured, dropping connection");
                                     }
                                 } else {
-                                    debug!("social: unknown ALPN: {:?}", String::from_utf8_lossy(&alpn));
+                                    debug!(
+                                        "social: unknown ALPN: {:?}",
+                                        String::from_utf8_lossy(&alpn)
+                                    );
                                 }
                             }
                             Err(e) => debug!("social: incoming connection failed: {}", e),
@@ -528,7 +630,11 @@ async fn handle_gossip_message(db: &SqlitePool, node_id: &str, msg: GossipMessag
             display_name,
             track,
         } => {
-            debug!("social: {} is playing {:?}", display_name, track.get("title"));
+            debug!(
+                "social: {} is playing {:?}",
+                display_name,
+                track.get("title")
+            );
             let _ = activity::set_now_playing(db, node_id, &display_name, &track).await;
         }
         GossipMessage::StoppedPlaying { display_name } => {
@@ -557,9 +663,14 @@ async fn handle_gossip_message(db: &SqlitePool, node_id: &str, msg: GossipMessag
             handle_playlist_op(db, node_id, &op).await;
         }
         GossipMessage::CrdtSync { playlist_id, ops } => {
-            debug!("social: received CRDT sync for {} ({} ops)", playlist_id, ops.len());
+            debug!(
+                "social: received CRDT sync for {} ({} ops)",
+                playlist_id,
+                ops.len()
+            );
             // Ensure the playlist exists locally
-            let _ = collab_playlist::create_playlist(db, &playlist_id, "(syncing...)", node_id).await;
+            let _ =
+                collab_playlist::create_playlist(db, &playlist_id, "(syncing...)", node_id).await;
             match crdt::merge_ops(db, &playlist_id, &ops).await {
                 Ok(new) => {
                     if new > 0 {
@@ -587,47 +698,84 @@ async fn handle_playlist_op(db: &SqlitePool, sender_node: &str, op: &collab_play
     use collab_playlist::PlaylistOp;
     match op {
         PlaylistOp::Create { playlist_id, name } => {
-            debug!("social: collab playlist created: {} ({})", name, playlist_id);
+            debug!(
+                "social: collab playlist created: {} ({})",
+                name, playlist_id
+            );
             let _ = collab_playlist::create_playlist(db, playlist_id, name, sender_node).await;
         }
         PlaylistOp::AddTrack { playlist_id, track } => {
             // Check if sender can edit
-            let can = collab_playlist::can_edit(db, playlist_id, sender_node).await.unwrap_or(false);
+            let can = collab_playlist::can_edit(db, playlist_id, sender_node)
+                .await
+                .unwrap_or(false);
             // Also allow if playlist is new (no members yet — creator is pushing initial state)
-            let members = collab_playlist::list_members(db, playlist_id).await.unwrap_or_default();
+            let members = collab_playlist::list_members(db, playlist_id)
+                .await
+                .unwrap_or_default();
             if can || members.is_empty() {
-                debug!("social: collab track added to {}: {}", playlist_id, track.title);
+                debug!(
+                    "social: collab track added to {}: {}",
+                    playlist_id, track.title
+                );
                 let _ = collab_playlist::add_track(db, playlist_id, track).await;
             } else {
-                debug!("social: rejected AddTrack from {} (viewer) on {}", sender_node, playlist_id);
+                debug!(
+                    "social: rejected AddTrack from {} (viewer) on {}",
+                    sender_node, playlist_id
+                );
             }
         }
-        PlaylistOp::RemoveTrack { playlist_id, track_id, owner_node } => {
-            let can = collab_playlist::can_edit(db, playlist_id, sender_node).await.unwrap_or(false);
+        PlaylistOp::RemoveTrack {
+            playlist_id,
+            track_id,
+            owner_node,
+        } => {
+            let can = collab_playlist::can_edit(db, playlist_id, sender_node)
+                .await
+                .unwrap_or(false);
             if can {
                 debug!("social: collab track removed from {}", playlist_id);
                 let _ = collab_playlist::remove_track(db, playlist_id, track_id, owner_node).await;
             } else {
-                debug!("social: rejected RemoveTrack from {} (viewer) on {}", sender_node, playlist_id);
+                debug!(
+                    "social: rejected RemoveTrack from {} (viewer) on {}",
+                    sender_node, playlist_id
+                );
             }
         }
         PlaylistOp::Rename { playlist_id, name } => {
-            let can = collab_playlist::can_edit(db, playlist_id, sender_node).await.unwrap_or(false);
+            let can = collab_playlist::can_edit(db, playlist_id, sender_node)
+                .await
+                .unwrap_or(false);
             if can {
                 let _ = collab_playlist::rename_playlist(db, playlist_id, name).await;
             }
         }
         PlaylistOp::Delete { playlist_id } => {
             // Only owner can delete
-            let role = collab_playlist::get_member_role(db, playlist_id, sender_node).await.unwrap_or(None);
+            let role = collab_playlist::get_member_role(db, playlist_id, sender_node)
+                .await
+                .unwrap_or(None);
             if role == Some(collab_playlist::Role::Owner) {
                 let _ = collab_playlist::delete_playlist(db, playlist_id).await;
             } else {
-                debug!("social: rejected Delete from {} (not owner) on {}", sender_node, playlist_id);
+                debug!(
+                    "social: rejected Delete from {} (not owner) on {}",
+                    sender_node, playlist_id
+                );
             }
         }
-        PlaylistOp::FullSync { playlist_id, name, tracks } => {
-            debug!("social: collab playlist full sync: {} ({} tracks)", name, tracks.len());
+        PlaylistOp::FullSync {
+            playlist_id,
+            name,
+            tracks,
+        } => {
+            debug!(
+                "social: collab playlist full sync: {} ({} tracks)",
+                name,
+                tracks.len()
+            );
             let _ = collab_playlist::create_playlist(db, playlist_id, name, sender_node).await;
 
             // Backfill CRDT ops from the FullSync so the op log is complete.
@@ -637,7 +785,9 @@ async fn handle_playlist_op(db: &SqlitePool, sender_node: &str, op: &collab_play
                     op_id: format!("fullsync:{}:{}", sender_node, i),
                     timestamp: i as u64 + 1,
                     origin_node: track.added_by.clone(),
-                    kind: crdt::CrdtOpKind::AddTrack { track: track.clone() },
+                    kind: crdt::CrdtOpKind::AddTrack {
+                        track: track.clone(),
+                    },
                 };
                 let _ = crdt::store_op(db, playlist_id, &op).await;
             }
@@ -671,16 +821,35 @@ async fn handle_connection(
     debug!("social: direct request: {:?}", request);
 
     match request {
-        RequestMessage::StreamTrack { track_id, max_bitrate, format } => {
-            debug!("social: stream request for track {} (maxBitRate={}, format={})", track_id, max_bitrate, format);
-            if let Err(e) = stream_from_backend_for_peer(backends, "stream", &track_id, max_bitrate, &format, &mut send).await {
+        RequestMessage::StreamTrack {
+            track_id,
+            max_bitrate,
+            format,
+        } => {
+            debug!(
+                "social: stream request for track {} (maxBitRate={}, format={})",
+                track_id, max_bitrate, format
+            );
+            if let Err(e) = stream_from_backend_for_peer(
+                backends,
+                "stream",
+                &track_id,
+                max_bitrate,
+                &format,
+                &mut send,
+            )
+            .await
+            {
                 error!("social: stream failed for {}: {}", track_id, e);
             }
             return Ok(());
         }
         RequestMessage::StreamCoverArt { track_id } => {
             debug!("social: cover art request for track {}", track_id);
-            if let Err(e) = stream_from_backend_for_peer(backends, "getCoverArt", &track_id, 0, "", &mut send).await {
+            if let Err(e) =
+                stream_from_backend_for_peer(backends, "getCoverArt", &track_id, 0, "", &mut send)
+                    .await
+            {
                 error!("social: cover art failed for {}: {}", track_id, e);
             }
             return Ok(());
@@ -689,21 +858,18 @@ async fn handle_connection(
     }
 
     let response = match request {
-        RequestMessage::GetLibrary => {
-            match library::build_library_summary(db).await {
-                Ok(data) => ResponseMessage::Library { data },
-                Err(e) => ResponseMessage::Error {
-                    message: e.to_string(),
-                },
-            }
-        }
+        RequestMessage::GetLibrary => match library::build_library_summary(db).await {
+            Ok(data) => ResponseMessage::Library { data },
+            Err(e) => ResponseMessage::Error {
+                message: e.to_string(),
+            },
+        },
         RequestMessage::GetAlbum { album_id } => {
-            let row: Option<(String,)> = sqlx::query_as(
-                "SELECT data_json FROM albums WHERE id = ?",
-            )
-            .bind(&album_id)
-            .fetch_optional(db)
-            .await?;
+            let row: Option<(String,)> =
+                sqlx::query_as("SELECT data_json FROM albums WHERE id = ?")
+                    .bind(&album_id)
+                    .fetch_optional(db)
+                    .await?;
 
             match row {
                 Some((json_str,)) => {
@@ -730,23 +896,23 @@ async fn handle_connection(
                 },
             }
         }
-        RequestMessage::GetPartyFullState { session_id: req_sid } => {
+        RequestMessage::GetPartyFullState {
+            session_id: req_sid,
+        } => {
             let ps = party_state.read().await;
             match &ps.hosting {
-                Some(session) if session.session_id == req_sid => {
-                    ResponseMessage::PartyFullState {
-                        found: true,
-                        seq: session.seq,
-                        state: Some(session.state),
-                        track: session.track.clone(),
-                        position_secs: session.position_secs,
-                        playlist: session.playlist.clone(),
-                        playlist_index: session.playlist_index,
-                        queue: session.queue.clone(),
-                        queue_index: session.queue_index,
-                        playing_from_queue: session.playing_from_queue,
-                    }
-                }
+                Some(session) if session.session_id == req_sid => ResponseMessage::PartyFullState {
+                    found: true,
+                    seq: session.seq,
+                    state: Some(session.state),
+                    track: session.track.clone(),
+                    position_secs: session.position_secs,
+                    playlist: session.playlist.clone(),
+                    playlist_index: session.playlist_index,
+                    queue: session.queue.clone(),
+                    queue_index: session.queue_index,
+                    playing_from_queue: session.playing_from_queue,
+                },
                 _ => ResponseMessage::PartyFullState {
                     found: false,
                     seq: 0,
@@ -769,8 +935,9 @@ async fn handle_connection(
                 server_send_ms: party::now_ms(),
             }
         }
-        RequestMessage::StreamTrack { .. }
-        | RequestMessage::StreamCoverArt { .. } => unreachable!(),
+        RequestMessage::StreamTrack { .. } | RequestMessage::StreamCoverArt { .. } => {
+            unreachable!()
+        }
     };
 
     let response_bytes = serde_json::to_vec(&response)?;
@@ -802,10 +969,15 @@ async fn stream_from_backend_for_peer(
     if max_bitrate > 0 {
         br_str = max_bitrate.to_string();
         params.push(("maxBitRate", br_str.clone()));
-        debug!("social: streaming {} {} from backend {} (maxBitRate={}, format={})",
-            endpoint, original_id, backend.name, max_bitrate, format);
+        debug!(
+            "social: streaming {} {} from backend {} (maxBitRate={}, format={})",
+            endpoint, original_id, backend.name, max_bitrate, format
+        );
     } else {
-        debug!("social: streaming {} {} from backend {} (raw)", endpoint, original_id, backend.name);
+        debug!(
+            "social: streaming {} {} from backend {} (raw)",
+            endpoint, original_id, backend.name
+        );
     }
     if !format.is_empty() && format != "raw" && format != "auto" {
         params.push(("format", format.to_string()));
@@ -822,12 +994,17 @@ async fn stream_from_backend_for_peer(
     let mut total = 0usize;
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| format!("Read chunk: {e}"))?;
-        send.write_all(&chunk).await.map_err(|e| format!("Write to peer: {e}"))?;
+        send.write_all(&chunk)
+            .await
+            .map_err(|e| format!("Write to peer: {e}"))?;
         total += chunk.len();
     }
     send.finish().map_err(|e| format!("Finish send: {e}"))?;
 
-    debug!("social: streamed {} bytes ({}) for {}", total, endpoint, track_id);
+    debug!(
+        "social: streamed {} bytes ({}) for {}",
+        total, endpoint, track_id
+    );
     Ok(())
 }
 
@@ -955,7 +1132,10 @@ impl SocialHandle {
 
     /// Broadcast that this node created a party session.
     pub async fn broadcast_party_create(&self, session_id: &str, node_id: &str) {
-        info!("social: broadcasting PartyCreate (session={}, node={})", session_id, node_id);
+        info!(
+            "social: broadcasting PartyCreate (session={}, node={})",
+            session_id, node_id
+        );
         let msg = GossipMessage::PartyCreate {
             session_id: session_id.to_string(),
             display_name: self.display_name.clone(),
@@ -1077,11 +1257,7 @@ impl SocialHandle {
     /// Start a background task that polls the host's Fugue directly via QUIC
     /// every 3 seconds. This bypasses gossip entirely and ensures the follower
     /// gets party state updates even when gossip mesh is broken.
-    pub fn start_follow_poll(
-        &self,
-        session_id: String,
-        host_node_id: String,
-    ) {
+    pub fn start_follow_poll(&self, session_id: String, host_node_id: String) {
         // Cancel any previous poll task
         self.follow_poll_cancel.notify_waiters();
         let cancel = self.follow_poll_cancel.clone();
@@ -1099,7 +1275,10 @@ impl SocialHandle {
         };
 
         tokio::spawn(async move {
-            info!("follow-poll: started for session {} (host {})", session_id, host_node_id);
+            info!(
+                "follow-poll: started for session {} (host {})",
+                session_id, host_node_id
+            );
             let mut last_seq = 0u64;
             let mut last_playlist_hash = 0u64;
 
@@ -1215,7 +1394,11 @@ impl SocialHandle {
                 // Check if we're still following
                 {
                     let ps = party.read().await;
-                    if !ps.following.as_ref().map_or(false, |f| f.session_id == session_id) {
+                    if !ps
+                        .following
+                        .as_ref()
+                        .map_or(false, |f| f.session_id == session_id)
+                    {
                         info!("follow-poll: no longer following, stopping");
                         return;
                     }
@@ -1238,7 +1421,10 @@ impl SocialHandle {
                 // Read clock offset for events
                 let clock_offset_ms = {
                     let ps = party.read().await;
-                    ps.following.as_ref().map(|f| f.clock_offset_ms).unwrap_or(0)
+                    ps.following
+                        .as_ref()
+                        .map(|f| f.clock_offset_ms)
+                        .unwrap_or(0)
                 };
 
                 match poll_result {
@@ -1252,7 +1438,11 @@ impl SocialHandle {
                             });
                             let _ = event_tx.send(event.to_string());
                             let mut ps = party.write().await;
-                            if ps.following.as_ref().map_or(false, |f| f.session_id == session_id) {
+                            if ps
+                                .following
+                                .as_ref()
+                                .map_or(false, |f| f.session_id == session_id)
+                            {
                                 ps.unfollow();
                             }
                             return;
@@ -1265,7 +1455,10 @@ impl SocialHandle {
                             let remote_track = state.track.map(|t| {
                                 let mut rt = t;
                                 if !collab_playlist::is_remote_track_id(&rt.song_id) {
-                                    rt.song_id = collab_playlist::encode_remote_track_id(&host_node_id, &rt.song_id);
+                                    rt.song_id = collab_playlist::encode_remote_track_id(
+                                        &host_node_id,
+                                        &rt.song_id,
+                                    );
                                 }
                                 rt
                             });
@@ -1289,18 +1482,24 @@ impl SocialHandle {
                             let mut h = std::collections::hash_map::DefaultHasher::new();
                             state.playlist.len().hash(&mut h);
                             state.playlist_index.hash(&mut h);
-                            for t in &state.playlist { t.song_id.hash(&mut h); }
+                            for t in &state.playlist {
+                                t.song_id.hash(&mut h);
+                            }
                             state.queue.len().hash(&mut h);
                             state.queue_index.hash(&mut h);
-                            for t in &state.queue { t.song_id.hash(&mut h); }
+                            for t in &state.queue {
+                                t.song_id.hash(&mut h);
+                            }
                             state.playing_from_queue.hash(&mut h);
                             h.finish()
                         };
                         if playlist_hash != last_playlist_hash && !state.playlist.is_empty() {
                             last_playlist_hash = playlist_hash;
                             // Re-encode track IDs as remote so follower streams via P2P
-                            let remote_playlist = remap_party_tracks_remote(&host_node_id, &state.playlist);
-                            let remote_queue = remap_party_tracks_remote(&host_node_id, &state.queue);
+                            let remote_playlist =
+                                remap_party_tracks_remote(&host_node_id, &state.playlist);
+                            let remote_queue =
+                                remap_party_tracks_remote(&host_node_id, &state.queue);
                             let event = serde_json::json!({
                                 "type": "party_queue_sync",
                                 "session_id": &session_id,
@@ -1319,11 +1518,14 @@ impl SocialHandle {
                         // Push might be down — tighten poll interval
                         if poll_secs > 3 {
                             poll_secs = 3;
-                            interval = tokio::time::interval(
-                                std::time::Duration::from_secs(poll_secs));
+                            interval =
+                                tokio::time::interval(std::time::Duration::from_secs(poll_secs));
                             push_connected = false;
                             consecutive_push_events = 0;
-                            debug!("follow-poll: adaptive interval → {}s (poll failed)", poll_secs);
+                            debug!(
+                                "follow-poll: adaptive interval → {}s (poll failed)",
+                                poll_secs
+                            );
                         }
                     }
                 }
@@ -1365,7 +1567,9 @@ async fn poll_host_state(
     loop {
         match recv.read(&mut byte).await? {
             Some(1) => {
-                if byte[0] == b'\n' { break; }
+                if byte[0] == b'\n' {
+                    break;
+                }
                 header_buf.push(byte[0]);
                 if header_buf.len() > 16 * 1024 {
                     return Err("response header too large".into());
@@ -1386,21 +1590,49 @@ async fn poll_host_state(
 
     let found = body.get("found").and_then(|v| v.as_bool()).unwrap_or(false);
     if !found {
-        return Ok(PollResult { found: false, ..PollResult::default() });
+        return Ok(PollResult {
+            found: false,
+            ..PollResult::default()
+        });
     }
 
     Ok(PollResult {
         found: true,
         seq: body.get("seq").and_then(|v| v.as_u64()).unwrap_or(0),
-        state: body.get("state").and_then(|v| serde_json::from_value(v.clone()).ok()),
-        track: body.get("track").and_then(|v| serde_json::from_value(v.clone()).ok()),
-        position_secs: body.get("position_secs").and_then(|v| v.as_f64()).unwrap_or(0.0),
-        dj_timestamp_ms: body.get("dj_timestamp_ms").and_then(|v| v.as_u64()).unwrap_or(0),
-        playlist: body.get("playlist").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
-        playlist_index: body.get("playlist_index").and_then(|v| v.as_u64()).unwrap_or(0) as usize,
-        queue: body.get("queue").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
-        queue_index: body.get("queue_index").and_then(|v| v.as_u64()).unwrap_or(0) as usize,
-        playing_from_queue: body.get("playing_from_queue").and_then(|v| v.as_bool()).unwrap_or(false),
+        state: body
+            .get("state")
+            .and_then(|v| serde_json::from_value(v.clone()).ok()),
+        track: body
+            .get("track")
+            .and_then(|v| serde_json::from_value(v.clone()).ok()),
+        position_secs: body
+            .get("position_secs")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0),
+        dj_timestamp_ms: body
+            .get("dj_timestamp_ms")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0),
+        playlist: body
+            .get("playlist")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default(),
+        playlist_index: body
+            .get("playlist_index")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as usize,
+        queue: body
+            .get("queue")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default(),
+        queue_index: body
+            .get("queue_index")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as usize,
+        playing_from_queue: body
+            .get("playing_from_queue")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
     })
 }
 
@@ -1448,7 +1680,9 @@ async fn ntp_ping(
     loop {
         match recv.read(&mut byte).await? {
             Some(1) => {
-                if byte[0] == b'\n' { break; }
+                if byte[0] == b'\n' {
+                    break;
+                }
                 header_buf.push(byte[0]);
             }
             _ => return Err("stream ended before header".into()),

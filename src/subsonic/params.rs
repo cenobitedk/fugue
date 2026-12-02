@@ -107,10 +107,9 @@ pub async fn merge_post_form_params(request: Request, next: Next) -> Response {
                 };
 
                 // Parse form params
-                let form_params: Vec<(String, String)> =
-                    form_urlencoded::parse(&body_bytes)
-                        .map(|(k, v)| (k.into_owned(), v.into_owned()))
-                        .collect();
+                let form_params: Vec<(String, String)> = form_urlencoded::parse(&body_bytes)
+                    .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                    .collect();
 
                 // Merge with existing query params (query params take precedence)
                 let existing_query = parts.uri.query().unwrap_or("");
@@ -140,8 +139,7 @@ pub async fn merge_post_form_params(request: Request, next: Next) -> Response {
                     .map(|pq| pq.path().to_string())
                     .unwrap_or_else(|| "/".into());
 
-                uri_parts.path_and_query =
-                    Some(format!("{path}?{new_query}").parse().unwrap());
+                uri_parts.path_and_query = Some(format!("{path}?{new_query}").parse().unwrap());
 
                 parts.uri = Uri::from_parts(uri_parts).unwrap();
 

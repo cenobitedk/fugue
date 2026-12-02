@@ -21,7 +21,11 @@ fn normalize(s: &str) -> String {
     // Strip common suffixes in parentheses/brackets
     let s = regex_lite_strip(&s);
     // Collapse whitespace
-    s.split_whitespace().collect::<Vec<_>>().join(" ").trim().to_string()
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim()
+        .to_string()
 }
 
 /// Simple bracket/paren stripping without pulling in regex crate.
@@ -49,7 +53,12 @@ fn regex_lite_strip(s: &str) -> String {
 }
 
 /// Generate a track fingerprint: "artist::album::title::track_number"
-pub fn track_fingerprint(artist: &str, album: &str, title: &str, track_number: Option<i64>) -> String {
+pub fn track_fingerprint(
+    artist: &str,
+    album: &str,
+    title: &str,
+    track_number: Option<i64>,
+) -> String {
     let track_str = track_number.map(|n| n.to_string()).unwrap_or_default();
     format!(
         "t::{}::{}::{}::{}",
@@ -92,7 +101,10 @@ pub async fn find_duplicate_tracks(
     // Only keep groups with 2+ members (actual duplicates)
     groups.retain(|_, members| members.len() >= 2);
 
-    debug!("dedup matcher: found {} duplicate track groups", groups.len());
+    debug!(
+        "dedup matcher: found {} duplicate track groups",
+        groups.len()
+    );
     Ok(groups)
 }
 
@@ -101,11 +113,9 @@ pub async fn find_duplicate_albums(
     db: &SqlitePool,
 ) -> Result<HashMap<String, Vec<DedupMember>>, FugueError> {
     let rows: Vec<(String, String, i64, String)> =
-        sqlx::query_as(
-            "SELECT id, COALESCE(artist, ''), backend_idx, name FROM albums",
-        )
-        .fetch_all(db)
-        .await?;
+        sqlx::query_as("SELECT id, COALESCE(artist, ''), backend_idx, name FROM albums")
+            .fetch_all(db)
+            .await?;
 
     let mut groups: HashMap<String, Vec<DedupMember>> = HashMap::new();
 
@@ -121,7 +131,10 @@ pub async fn find_duplicate_albums(
 
     groups.retain(|_, members| members.len() >= 2);
 
-    debug!("dedup matcher: found {} duplicate album groups", groups.len());
+    debug!(
+        "dedup matcher: found {} duplicate album groups",
+        groups.len()
+    );
     Ok(groups)
 }
 
@@ -179,8 +192,18 @@ mod tests {
 
     #[test]
     fn test_track_fingerprint() {
-        let fp1 = track_fingerprint("Red Hot Chili Peppers", "The Getaway", "Dark Necessities", Some(1));
-        let fp2 = track_fingerprint("red hot chili peppers", "the getaway", "dark necessities", Some(1));
+        let fp1 = track_fingerprint(
+            "Red Hot Chili Peppers",
+            "The Getaway",
+            "Dark Necessities",
+            Some(1),
+        );
+        let fp2 = track_fingerprint(
+            "red hot chili peppers",
+            "the getaway",
+            "dark necessities",
+            Some(1),
+        );
         assert_eq!(fp1, fp2);
     }
 

@@ -135,14 +135,25 @@ pub async fn create_playlist(
 
     // Collaborative playlist: name starts with "collab:" or param collaborative=true
     let is_collab = name.starts_with("collab:")
-        || params.raw.get("collaborative").map(|v| v == "true").unwrap_or(false);
+        || params
+            .raw
+            .get("collaborative")
+            .map(|v| v == "true")
+            .unwrap_or(false);
 
     if is_collab {
-        let clean_name = name.strip_prefix("collab:").unwrap_or(&name).trim().to_string();
+        let clean_name = name
+            .strip_prefix("collab:")
+            .unwrap_or(&name)
+            .trim()
+            .to_string();
         let playlist_id = format!("{:032x}", rand::random::<u128>());
         let node_id = state.node_id().unwrap_or_else(|| "local".into());
 
-        debug!("createPlaylist collab name={} id={}", clean_name, playlist_id);
+        debug!(
+            "createPlaylist collab name={} id={}",
+            clean_name, playlist_id
+        );
 
         collab_playlist::create_playlist(state.db(), &playlist_id, &clean_name, &node_id).await?;
 
@@ -152,7 +163,9 @@ pub async fn create_playlist(
             op_id: format!("{}:{}", node_id, ts),
             timestamp: ts,
             origin_node: node_id.clone(),
-            kind: CrdtOpKind::SetName { name: clean_name.clone() },
+            kind: CrdtOpKind::SetName {
+                name: clean_name.clone(),
+            },
         };
         crdt::store_op(state.db(), &playlist_id, &op).await?;
 
@@ -322,7 +335,10 @@ pub async fn update_playlist(
 
     // Remote playlist
     let (backend, original_id) = route_to_backend(&state, id)?;
-    debug!("updatePlaylist id={} -> remote backend={}", id, backend.name);
+    debug!(
+        "updatePlaylist id={} -> remote backend={}",
+        id, backend.name
+    );
     let mut extra: Vec<(&str, &str)> = vec![("playlistId", &original_id)];
     if let Some(n) = params.raw.get("name") {
         extra.push(("name", n));
@@ -353,9 +369,11 @@ pub async fn delete_playlist(
     if let Some(uuid) = collab_playlist::decode_collab_id(id) {
         debug!("deletePlaylist id={} -> collab uuid={}", id, uuid);
         if let Some(social) = state.social() {
-            social.broadcast_playlist_op(PlaylistOp::Delete {
-                playlist_id: uuid.clone(),
-            }).await;
+            social
+                .broadcast_playlist_op(PlaylistOp::Delete {
+                    playlist_id: uuid.clone(),
+                })
+                .await;
         }
         collab_playlist::delete_playlist(state.db(), &uuid).await?;
         return Ok(SubsonicResponse::empty(params.format));
@@ -370,7 +388,10 @@ pub async fn delete_playlist(
 
     // Remote
     let (backend, original_id) = route_to_backend(&state, id)?;
-    debug!("deletePlaylist id={} -> remote backend={}", id, backend.name);
+    debug!(
+        "deletePlaylist id={} -> remote backend={}",
+        id, backend.name
+    );
     backend
         .request_json("deletePlaylist", &[("id", &original_id)])
         .await?;
@@ -384,7 +405,9 @@ async fn broadcast_playlist_sync(state: &AppState, playlist_id: &str) {
     let Some(social) = state.social() else { return };
 
     // Try CRDT ops first
-    let ops = crdt::get_all_ops(state.db(), playlist_id).await.unwrap_or_default();
+    let ops = crdt::get_all_ops(state.db(), playlist_id)
+        .await
+        .unwrap_or_default();
     if !ops.is_empty() {
         let msg = crate::social::protocol::GossipMessage::CrdtSync {
             playlist_id: playlist_id.to_string(),
@@ -397,26 +420,26 @@ async fn broadcast_playlist_sync(state: &AppState, playlist_id: &str) {
     }
 
     // Fallback: FullSync for legacy playlists without CRDT ops
-    let name = sqlx::query_as::<_, (String,)>(
-        "SELECT name FROM collab_playlists WHERE id = ?",
-    )
-    .bind(playlist_id)
-    .fetch_optional(state.db())
-    .await
-    .ok()
-    .flatten()
-    .map(|(n,)| n)
-    .unwrap_or_else(|| "Unknown".into());
+    let name = sqlx::query_as::<_, (String,)>("SELECT name FROM collab_playlists WHERE id = ?")
+        .bind(playlist_id)
+        .fetch_optional(state.db())
+        .await
+        .ok()
+        .flatten()
+        .map(|(n,)| n)
+        .unwrap_or_else(|| "Unknown".into());
 
     let tracks = collab_playlist::get_all_tracks(state.db(), playlist_id)
         .await
         .unwrap_or_default();
 
-    social.broadcast_playlist_op(PlaylistOp::FullSync {
-        playlist_id: playlist_id.to_string(),
-        name,
-        tracks,
-    }).await;
+    social
+        .broadcast_playlist_op(PlaylistOp::FullSync {
+            playlist_id: playlist_id.to_string(),
+            name,
+            tracks,
+        })
+        .await;
 
     debug!("broadcast FullSync for collab playlist {}", playlist_id);
 }
@@ -451,14 +474,27 @@ fn collect_song_ids(params: &std::collections::HashMap<String, String>) -> Vec<S
 async fn resolve_track_for_collab(state: &AppState, track_id: &str, node_id: &str) -> CollabTrack {
     // Try to get full metadata from the backend
     if let Ok((backend, original_id)) = route_to_backend(state, track_id) {
-        if let Ok(resp) = backend.request_json("getSong", &[("id", &original_id)]).await {
+        if let Ok(resp) = backend
+            .request_json("getSong", &[("id", &original_id)])
+            .await
+        {
             if let Some(song) = resp.get("song") {
                 return CollabTrack {
                     track_id: track_id.to_string(),
                     owner_node: node_id.to_string(),
-                    title: song.get("title").and_then(|t| t.as_str()).unwrap_or("Unknown").to_string(),
-                    artist: song.get("artist").and_then(|a| a.as_str()).map(|s| s.to_string()),
-                    album: song.get("album").and_then(|a| a.as_str()).map(|s| s.to_string()),
+                    title: song
+                        .get("title")
+                        .and_then(|t| t.as_str())
+                        .unwrap_or("Unknown")
+                        .to_string(),
+                    artist: song
+                        .get("artist")
+                        .and_then(|a| a.as_str())
+                        .map(|s| s.to_string()),
+                    album: song
+                        .get("album")
+                        .and_then(|a| a.as_str())
+                        .map(|s| s.to_string()),
                     duration: song.get("duration").and_then(|d| d.as_i64()),
                     added_by: node_id.to_string(),
                 };

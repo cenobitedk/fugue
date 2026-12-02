@@ -62,7 +62,11 @@ async fn handle_request(
     req: SubsonicRequest,
     router: axum::Router,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    debug!("subsonic-over-iroh: {} with {} params", req.endpoint, req.params.len());
+    debug!(
+        "subsonic-over-iroh: {} with {} params",
+        req.endpoint,
+        req.params.len()
+    );
 
     let query_string: String = form_urlencoded::Serializer::new(String::new())
         .extend_pairs(&req.params)

@@ -23,8 +23,10 @@ pub async fn fan_out(
                 .collect();
             let backend = backend.clone();
             async move {
-                let param_refs: Vec<(&str, &str)> =
-                    params.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+                let param_refs: Vec<(&str, &str)> = params
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_str()))
+                    .collect();
                 let result = backend.request_json(&endpoint, &param_refs).await;
                 (backend.index, result)
             }
@@ -48,9 +50,16 @@ pub async fn fan_out(
 
     if successes.is_empty() {
         error!("fan_out endpoint={} all backends failed", endpoint);
-        return Err(last_error.unwrap_or_else(|| FugueError::Backend("No backends configured".into())));
+        return Err(
+            last_error.unwrap_or_else(|| FugueError::Backend("No backends configured".into()))
+        );
     }
 
-    debug!("fan_out endpoint={} succeeded={}/{}", endpoint, successes.len(), backends.len());
+    debug!(
+        "fan_out endpoint={} succeeded={}/{}",
+        endpoint,
+        successes.len(),
+        backends.len()
+    );
     Ok(successes)
 }

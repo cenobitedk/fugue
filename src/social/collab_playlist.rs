@@ -7,20 +7,22 @@ use tracing::debug;
 use crate::error::FugueError;
 
 fn to_iso8601(ts: &str) -> String {
-    if ts.contains('T') { return ts.to_string(); }
+    if ts.contains('T') {
+        return ts.to_string();
+    }
     ts.replace(' ', "T") + "Z"
 }
 
 /// A track in a collaborative playlist, with ownership info.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CollabTrack {
-    pub track_id: String,      // namespaced ID on the owner's node
-    pub owner_node: String,    // node_id that can stream this track
+    pub track_id: String,   // namespaced ID on the owner's node
+    pub owner_node: String, // node_id that can stream this track
     pub title: String,
     pub artist: Option<String>,
     pub album: Option<String>,
     pub duration: Option<i64>,
-    pub added_by: String,      // node_id that added this
+    pub added_by: String, // node_id that added this
 }
 
 /// Gossip operations for collaborative playlists.
@@ -28,10 +30,7 @@ pub struct CollabTrack {
 #[serde(tag = "op")]
 pub enum PlaylistOp {
     /// Create a new collaborative playlist.
-    Create {
-        playlist_id: String,
-        name: String,
-    },
+    Create { playlist_id: String, name: String },
     /// Add a track to the playlist.
     AddTrack {
         playlist_id: String,
@@ -44,14 +43,9 @@ pub enum PlaylistOp {
         owner_node: String,
     },
     /// Rename the playlist.
-    Rename {
-        playlist_id: String,
-        name: String,
-    },
+    Rename { playlist_id: String, name: String },
     /// Delete the playlist.
-    Delete {
-        playlist_id: String,
-    },
+    Delete { playlist_id: String },
     /// Full sync: send all tracks (used when a new friend joins).
     FullSync {
         playlist_id: String,
@@ -68,14 +62,12 @@ pub async fn create_playlist(
     name: &str,
     created_by: &str,
 ) -> Result<(), FugueError> {
-    sqlx::query(
-        "INSERT OR IGNORE INTO collab_playlists (id, name, created_by) VALUES (?, ?, ?)",
-    )
-    .bind(playlist_id)
-    .bind(name)
-    .bind(created_by)
-    .execute(db)
-    .await?;
+    sqlx::query("INSERT OR IGNORE INTO collab_playlists (id, name, created_by) VALUES (?, ?, ?)")
+        .bind(playlist_id)
+        .bind(name)
+        .bind(created_by)
+        .execute(db)
+        .await?;
     debug!("collab: created playlist {} ({})", name, playlist_id);
     Ok(())
 }
@@ -116,7 +108,10 @@ pub async fn add_track(
         .execute(db)
         .await?;
 
-    debug!("collab: added track '{}' to playlist {}", track.title, playlist_id);
+    debug!(
+        "collab: added track '{}' to playlist {}",
+        track.title, playlist_id
+    );
     Ok(())
 }
 
@@ -182,7 +177,11 @@ pub async fn delete_playlist(db: &SqlitePool, playlist_id: &str) -> Result<(), F
 
 /// Get all collaborative playlists. Sets `owner` to `username` for playlists
 /// the user can edit, so Subsonic clients allow adding songs.
-pub async fn list_playlists(db: &SqlitePool, username: &str, node_id: &str) -> Result<Vec<serde_json::Value>, FugueError> {
+pub async fn list_playlists(
+    db: &SqlitePool,
+    username: &str,
+    node_id: &str,
+) -> Result<Vec<serde_json::Value>, FugueError> {
     let rows: Vec<(String, String, String, String)> = sqlx::query_as(
         "SELECT id, name, created_by, created_at FROM collab_playlists ORDER BY name",
     )
@@ -191,12 +190,11 @@ pub async fn list_playlists(db: &SqlitePool, username: &str, node_id: &str) -> R
 
     let mut playlists = Vec::new();
     for (id, name, created_by, created_at) in rows {
-        let track_count: (i64,) = sqlx::query_as(
-            "SELECT COUNT(*) FROM collab_playlist_tracks WHERE playlist_id = ?",
-        )
-        .bind(&id)
-        .fetch_one(db)
-        .await?;
+        let track_count: (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM collab_playlist_tracks WHERE playlist_id = ?")
+                .bind(&id)
+                .fetch_one(db)
+                .await?;
 
         let duration: (Option<i64>,) = sqlx::query_as(
             "SELECT SUM(duration) FROM collab_playlist_tracks WHERE playlist_id = ?",
@@ -210,8 +208,7 @@ pub async fn list_playlists(db: &SqlitePool, username: &str, node_id: &str) -> R
 
         // Check if the current user can edit this playlist.
         // If so, set owner to their username so clients allow editing.
-        let can_edit = can_edit(db, &id, node_id).await.unwrap_or(false)
-            || created_by == node_id;
+        let can_edit = can_edit(db, &id, node_id).await.unwrap_or(false) || created_by == node_id;
         let display_owner = if can_edit { username } else { &created_by };
 
         playlists.push(serde_json::json!({
@@ -249,35 +246,45 @@ pub async fn get_playlist(
         None => return Ok(None),
     };
 
-    let tracks: Vec<(String, String, String, Option<String>, Option<String>, Option<i64>, i64, String)> =
-        sqlx::query_as(
-            "SELECT track_id, owner_node, title, artist, album, duration, position, added_by
+    let tracks: Vec<(
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+        i64,
+        String,
+    )> = sqlx::query_as(
+        "SELECT track_id, owner_node, title, artist, album, duration, position, added_by
              FROM collab_playlist_tracks WHERE playlist_id = ? ORDER BY position",
-        )
-        .bind(playlist_id)
-        .fetch_all(db)
-        .await?;
+    )
+    .bind(playlist_id)
+    .fetch_all(db)
+    .await?;
 
     let entries: Vec<serde_json::Value> = tracks
         .iter()
-        .map(|(track_id, owner_node, title, artist, album, duration, _pos, _added_by)| {
-            // Encode the track ID with owner info so we can route streaming
-            let stream_id = encode_remote_track_id(owner_node, track_id);
-            serde_json::json!({
-                "id": stream_id,
-                "title": title,
-                "artist": artist.as_deref().unwrap_or(""),
-                "album": album.as_deref().unwrap_or(""),
-                "duration": duration.unwrap_or(0),
-                "isDir": false,
-                "coverArt": stream_id,
-            })
-        })
+        .map(
+            |(track_id, owner_node, title, artist, album, duration, _pos, _added_by)| {
+                // Encode the track ID with owner info so we can route streaming
+                let stream_id = encode_remote_track_id(owner_node, track_id);
+                serde_json::json!({
+                    "id": stream_id,
+                    "title": title,
+                    "artist": artist.as_deref().unwrap_or(""),
+                    "album": album.as_deref().unwrap_or(""),
+                    "duration": duration.unwrap_or(0),
+                    "isDir": false,
+                    "coverArt": stream_id,
+                })
+            },
+        )
         .collect();
 
     let encoded_id = encode_collab_id(&id);
-    let user_can_edit = can_edit(db, playlist_id, node_id).await.unwrap_or(false)
-        || created_by == node_id;
+    let user_can_edit =
+        can_edit(db, playlist_id, node_id).await.unwrap_or(false) || created_by == node_id;
     let display_owner = if user_can_edit { username } else { &created_by };
 
     Ok(Some(serde_json::json!({
@@ -301,33 +308,42 @@ pub async fn get_all_tracks(
     db: &SqlitePool,
     playlist_id: &str,
 ) -> Result<Vec<CollabTrack>, FugueError> {
-    let rows: Vec<(String, String, String, Option<String>, Option<String>, Option<i64>, String)> =
-        sqlx::query_as(
-            "SELECT track_id, owner_node, title, artist, album, duration, added_by
+    let rows: Vec<(
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+        String,
+    )> = sqlx::query_as(
+        "SELECT track_id, owner_node, title, artist, album, duration, added_by
              FROM collab_playlist_tracks WHERE playlist_id = ? ORDER BY position",
-        )
-        .bind(playlist_id)
-        .fetch_all(db)
-        .await?;
+    )
+    .bind(playlist_id)
+    .fetch_all(db)
+    .await?;
 
     Ok(rows
         .into_iter()
-        .map(|(track_id, owner_node, title, artist, album, duration, added_by)| CollabTrack {
-            track_id,
-            owner_node,
-            title,
-            artist,
-            album,
-            duration,
-            added_by,
-        })
+        .map(
+            |(track_id, owner_node, title, artist, album, duration, added_by)| CollabTrack {
+                track_id,
+                owner_node,
+                title,
+                artist,
+                album,
+                duration,
+                added_by,
+            },
+        )
         .collect())
 }
 
 // --- ID encoding for collaborative content ---
 
-use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
 
 /// Encode a collaborative playlist ID: base64("c:{uuid}")
 pub fn encode_collab_id(uuid: &str) -> String {
@@ -476,7 +492,11 @@ pub fn parse_invite(code: &str) -> Option<InviteInfo> {
                 role,
                 name,
                 sender_name: Some(sender_name),
-                sender_ticket: if sender_ticket.is_empty() { None } else { Some(sender_ticket) },
+                sender_ticket: if sender_ticket.is_empty() {
+                    None
+                } else {
+                    Some(sender_ticket)
+                },
             })
         }
         _ => {
@@ -529,7 +549,10 @@ pub async fn add_member(
     .bind(role.as_str())
     .execute(db)
     .await?;
-    debug!("collab: added member {} ({}) as {:?} to {}", name, node_id, role, playlist_id);
+    debug!(
+        "collab: added member {} ({}) as {:?} to {}",
+        name, node_id, role, playlist_id
+    );
     Ok(())
 }
 
@@ -576,9 +599,7 @@ pub async fn list_members(
     .await?;
     Ok(rows
         .into_iter()
-        .filter_map(|(node_id, name, role)| {
-            Some((node_id, name, Role::from_str(&role)?))
-        })
+        .filter_map(|(node_id, name, role)| Some((node_id, name, Role::from_str(&role)?)))
         .collect())
 }
 

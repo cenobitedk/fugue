@@ -27,6 +27,25 @@ weight = 10  # Higher weight = preferred for dedup
 # password = "shared-password"
 # weight = 5
 
+# Jellyfin via the Subfin plugin. Use the device login from /subfin/,
+# not the Jellyfin account password.
+# [[backends]]
+# name = "jellyfin"
+# url = "http://jellyfin:8096"
+# username = "subfin-device-user"
+# password = "subfin-app-password"
+# weight = 10
+
+# Bandcamp collection. Generate the login under Fan Settings → Subsonic.
+# A bandcamp.com URL selects the Bandcamp accommodations on its own.
+# [[backends]]
+# name = "bandcamp"
+# url = "https://bandcamp.com/api/subsonic"
+# username = "fan-settings-user"
+# password = "fan-settings-password"
+# weight = 5
+# quirks = "bandcamp"
+
 # Cache settings
 [cache]
 db_path = "fugue.db"

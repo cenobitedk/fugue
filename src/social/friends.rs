@@ -60,14 +60,16 @@ pub async fn list_friends(db: &SqlitePool) -> Result<Vec<Friend>, FugueError> {
 
     Ok(rows
         .into_iter()
-        .map(|(id, name, public_key, ticket, added_at, last_seen)| Friend {
-            id,
-            name,
-            public_key,
-            ticket,
-            added_at,
-            last_seen,
-        })
+        .map(
+            |(id, name, public_key, ticket, added_at, last_seen)| Friend {
+                id,
+                name,
+                public_key,
+                ticket,
+                added_at,
+                last_seen,
+            },
+        )
         .collect())
 }
 
@@ -93,12 +95,14 @@ pub async fn get_friend_by_key(
     .fetch_optional(db)
     .await?;
 
-    Ok(row.map(|(id, name, public_key, ticket, added_at, last_seen)| Friend {
-        id,
-        name,
-        public_key,
-        ticket,
-        added_at,
-        last_seen,
-    }))
+    Ok(row.map(
+        |(id, name, public_key, ticket, added_at, last_seen)| Friend {
+            id,
+            name,
+            public_key,
+            ticket,
+            added_at,
+            last_seen,
+        },
+    ))
 }

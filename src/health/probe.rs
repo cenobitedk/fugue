@@ -75,7 +75,7 @@ pub fn spawn_health_probe(
         loop {
             for backend in &backends {
                 let start = Instant::now();
-                let result = backend.request_json("ping", &[]).await;
+                let result = backend.probe_login().await;
                 let elapsed = start.elapsed();
 
                 let mut current = registry.get(backend.index);

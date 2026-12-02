@@ -52,13 +52,13 @@ pub mod extras;
 pub mod favorites_db;
 pub mod lists;
 pub mod media;
+pub mod models;
 pub mod params;
 pub mod playlist_db;
 pub mod playlists;
 pub mod response;
 pub mod search;
 pub mod system;
-pub mod models;
 
 /// Register both `/rest/X` and `/rest/X.view` for each endpoint.
 /// Uses `any()` so both GET and POST work (many Subsonic clients use POST).
@@ -77,7 +77,11 @@ pub fn router() -> Router<AppState> {
     let r = subsonic_route!(r, "getLicense", system::get_license);
     let r = subsonic_route!(r, "getScanStatus", system::get_scan_status);
     let r = subsonic_route!(r, "getUser", system::get_user);
-    let r = subsonic_route!(r, "getOpenSubsonicExtensions", system::get_open_subsonic_extensions);
+    let r = subsonic_route!(
+        r,
+        "getOpenSubsonicExtensions",
+        system::get_open_subsonic_extensions
+    );
     // Browsing
     let r = subsonic_route!(r, "getMusicFolders", browsing::get_music_folders);
     let r = subsonic_route!(r, "getArtists", browsing::get_artists);
@@ -120,7 +124,11 @@ pub fn router() -> Router<AppState> {
     let r = subsonic_route!(r, "deleteBookmark", extras::delete_bookmark);
     let r = subsonic_route!(r, "getPlayQueue", extras::get_play_queue);
     let r = subsonic_route!(r, "savePlayQueue", extras::save_play_queue);
-    let r = subsonic_route!(r, "getInternetRadioStations", extras::get_internet_radio_stations);
+    let r = subsonic_route!(
+        r,
+        "getInternetRadioStations",
+        extras::get_internet_radio_stations
+    );
     let r = subsonic_route!(r, "reportPlayback", extras::report_playback);
     let r = subsonic_route!(r, "getLyrics", extras::get_lyrics);
     let r = subsonic_route!(r, "getLyricsBySongId", extras::get_lyrics_by_song_id);
@@ -134,7 +142,10 @@ pub fn router() -> Router<AppState> {
     let r = r.route("/admin/sync", post(system::admin_sync));
     let r = r.route("/admin/ticket", any(system::admin_ticket));
     let r = r.route("/admin/status", any(system::admin_status));
-    let r = r.route("/admin/refresh-friends", post(system::admin_refresh_friends));
+    let r = r.route(
+        "/admin/refresh-friends",
+        post(system::admin_refresh_friends),
+    );
     let r = r.route("/admin/playlist-sync", any(system::admin_playlist_sync));
     let r = r.route("/admin/playlist-join", any(system::admin_playlist_join));
     let r = r.route("/admin/playlist-invite", any(system::admin_playlist_invite));
@@ -147,16 +158,28 @@ pub fn router() -> Router<AppState> {
     let r = r.route("/admin/party-join", any(system::admin_party_join));
     let r = r.route("/admin/party-leave", any(system::admin_party_leave));
     let r = r.route("/admin/party-sync", any(system::admin_party_sync));
-    let r = r.route("/admin/party-queue-sync", any(system::admin_party_queue_sync));
+    let r = r.route(
+        "/admin/party-queue-sync",
+        any(system::admin_party_queue_sync),
+    );
     let r = r.route("/admin/party-discover", any(system::admin_party_discover));
     let r = r.route("/admin/party-beacon", any(system::admin_party_beacon));
     let r = r.route("/admin/party-end", any(system::admin_party_end));
     let r = r.route("/admin/party-status", any(system::admin_party_status));
-    let r = r.route("/admin/party-full-state", any(system::admin_party_full_state));
+    let r = r.route(
+        "/admin/party-full-state",
+        any(system::admin_party_full_state),
+    );
     let r = r.route("/admin/party-time-ping", any(system::admin_party_time_ping));
-    let r = r.route("/admin/party-advertise-direct", any(system::admin_party_advertise_direct));
+    let r = r.route(
+        "/admin/party-advertise-direct",
+        any(system::admin_party_advertise_direct),
+    );
     let r = r.route("/admin/party-peer-addr", any(system::admin_party_peer_addr));
-    let r = r.route("/admin/party-resolve-track", any(system::admin_party_resolve_track));
+    let r = r.route(
+        "/admin/party-resolve-track",
+        any(system::admin_party_resolve_track),
+    );
     // Catch-all for unknown /rest/ endpoints — log and return proper Subsonic error
     let r = r.fallback(fallback_handler);
     r.layer(middleware::from_fn(params::merge_post_form_params))

@@ -23,7 +23,7 @@
 
 use clap::{Parser, Subcommand};
 use sqlx::sqlite::SqlitePoolOptions;
-use tracing::{info, error};
+use tracing::{error, info};
 
 mod config;
 mod error;
@@ -171,7 +171,10 @@ async fn main() -> anyhow::Result<()> {
     let config_path = &cli.config;
     if !std::path::Path::new(config_path).exists() {
         eprintln!("Config file '{}' not found.", config_path);
-        eprintln!("Create one from the example:  cp fugue.toml.example {}", config_path);
+        eprintln!(
+            "Create one from the example:  cp fugue.toml.example {}",
+            config_path
+        );
         std::process::exit(1);
     }
 
@@ -184,9 +187,7 @@ async fn main() -> anyhow::Result<()> {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| format!("fugue={log_level},tower_http={log_level}").into());
 
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .init();
+    tracing_subscriber::fmt().with_env_filter(filter).init();
 
     match cli.command.unwrap_or(Commands::Serve) {
         Commands::Serve => serve(config).await?,
@@ -228,6 +229,7 @@ fn build_backends(config: &Config) -> Vec<BackendClient> {
                 bc.username.clone(),
                 bc.password.clone(),
                 bc.weight,
+                bc.quirks.as_deref(),
             )
         })
         .collect()
@@ -241,7 +243,13 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         backends.len(),
         backends
             .iter()
-            .map(|b| b.name.as_str())
+            .map(|b| {
+                if b.quirks.is_bandcamp() {
+                    format!("{} (bandcamp)", b.name)
+                } else {
+                    b.name.clone()
+                }
+            })
             .collect::<Vec<_>>()
             .join(", ")
     );
@@ -250,7 +258,12 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     let health_registry = health::probe::HealthRegistry::new();
 
     // Build state without social handle first — handlers check social() for None
-    let state = AppState::new(config.clone(), backends.clone(), db.clone(), health_registry.clone());
+    let state = AppState::new(
+        config.clone(),
+        backends.clone(),
+        db.clone(),
+        health_registry.clone(),
+    );
 
     // Build the axum router (with state applied) — shared by HTTP and Iroh transport
     let router = subsonic::router().with_state(state.clone());
@@ -295,11 +308,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     health::probe::spawn_health_probe(health_registry, backends.clone(), 30);
 
     // Spawn background cache refresh
-    cache::refresh::spawn_refresh_task(
-        db,
-        backends,
-        config.cache.refresh_interval_secs,
-    );
+    cache::refresh::spawn_refresh_task(db, backends, config.cache.refresh_interval_secs);
 
     let addr = format!("{}:{}", config.server.host, config.server.port);
     info!("Fugue listening on {addr}");
@@ -334,7 +343,10 @@ async fn ticket(config: Config) -> anyhow::Result<()> {
             println!("Node ID: {node_id}");
             println!();
             println!("Share the ticket with friends:");
-            println!("  fugue friend add --name \"{}\" {ticket}", config.social.display_name);
+            println!(
+                "  fugue friend add --name \"{}\" {ticket}",
+                config.social.display_name
+            );
         }
         Ok(resp) => {
             error!("Server returned HTTP {}", resp.status());
@@ -359,7 +371,7 @@ async fn friend(config: Config, action: FriendAction) -> anyhow::Result<()> {
                 Err(_) => match social::node::parse_ticket(&ticket) {
                     Ok(addr) => addr.id.to_string(),
                     Err(_) => ticket.clone(),
-                }
+                },
             };
             social::friends::add_friend(&db, &name, &public_key, &ticket).await?;
             println!("Added friend: {name} ({public_key})");
@@ -408,9 +420,16 @@ async fn status(config: Config) -> anyhow::Result<()> {
             if let Some(backends) = body.get("backends").and_then(|b| b.as_array()) {
                 for b in backends {
                     let name = b.get("name").and_then(|n| n.as_str()).unwrap_or("?");
-                    let available = b.get("available").and_then(|a| a.as_bool()).unwrap_or(false);
+                    let available = b
+                        .get("available")
+                        .and_then(|a| a.as_bool())
+                        .unwrap_or(false);
                     let latency = b.get("latency_ms").and_then(|l| l.as_u64()).unwrap_or(0);
-                    let status = if available { format!("ok  {}ms", latency) } else { "DOWN".into() };
+                    let status = if available {
+                        format!("ok  {}ms", latency)
+                    } else {
+                        "DOWN".into()
+                    };
                     println!("  {:<20} {}", name, status);
                 }
             }
@@ -422,20 +441,36 @@ async fn status(config: Config) -> anyhow::Result<()> {
                 let artists = cache.get("artists").and_then(|a| a.as_i64()).unwrap_or(0);
                 let albums = cache.get("albums").and_then(|a| a.as_i64()).unwrap_or(0);
                 let tracks = cache.get("tracks").and_then(|t| t.as_i64()).unwrap_or(0);
-                println!("  {} artists, {} albums, {} tracks", artists, albums, tracks);
+                println!(
+                    "  {} artists, {} albums, {} tracks",
+                    artists, albums, tracks
+                );
             }
 
             // Social
             println!();
             println!("Social:");
             if let Some(social) = body.get("social") {
-                let enabled = social.get("enabled").and_then(|e| e.as_bool()).unwrap_or(false);
+                let enabled = social
+                    .get("enabled")
+                    .and_then(|e| e.as_bool())
+                    .unwrap_or(false);
                 if !enabled {
                     println!("  disabled");
                 } else {
-                    let node_id = social.get("node_id").and_then(|n| n.as_str()).unwrap_or("?");
-                    let relay = social.get("relay").and_then(|r| r.as_str()).unwrap_or("none");
-                    let addrs = social.get("direct_addresses").and_then(|a| a.as_array()).map(|a| a.len()).unwrap_or(0);
+                    let node_id = social
+                        .get("node_id")
+                        .and_then(|n| n.as_str())
+                        .unwrap_or("?");
+                    let relay = social
+                        .get("relay")
+                        .and_then(|r| r.as_str())
+                        .unwrap_or("none");
+                    let addrs = social
+                        .get("direct_addresses")
+                        .and_then(|a| a.as_array())
+                        .map(|a| a.len())
+                        .unwrap_or(0);
                     println!("  Node ID:    {}", node_id);
                     println!("  Relay:      {}", relay);
                     println!("  Direct IPs: {}", addrs);
@@ -448,7 +483,10 @@ async fn status(config: Config) -> anyhow::Result<()> {
                         }
                         for f in friends {
                             let name = f.get("name").and_then(|n| n.as_str()).unwrap_or("?");
-                            let last_seen = f.get("last_seen").and_then(|l| l.as_str()).unwrap_or("never");
+                            let last_seen = f
+                                .get("last_seen")
+                                .and_then(|l| l.as_str())
+                                .unwrap_or("never");
                             println!("    {:<20} last seen: {}", name, last_seen);
                         }
                     }
@@ -523,12 +561,21 @@ async fn playlist(config: Config, action: PlaylistAction) -> anyhow::Result<()> 
         PlaylistAction::Create { name } => {
             let playlist_id = format!("{:032x}", rand::random::<u128>());
             collab_playlist::create_playlist(&db, &playlist_id, &name, &node_id).await?;
-            collab_playlist::add_member(&db, &playlist_id, &node_id, &config.social.display_name, Role::Owner).await?;
+            collab_playlist::add_member(
+                &db,
+                &playlist_id,
+                &node_id,
+                &config.social.display_name,
+                Role::Owner,
+            )
+            .await?;
 
             // CLI-generated invites don't include sender ticket (no running endpoint).
             // Use /admin/playlist-invite from a running Fugue for self-contained invites.
-            let collab_code = collab_playlist::generate_invite(&playlist_id, Role::Collab, &name, "", "");
-            let viewer_code = collab_playlist::generate_invite(&playlist_id, Role::Viewer, &name, "", "");
+            let collab_code =
+                collab_playlist::generate_invite(&playlist_id, Role::Collab, &name, "", "");
+            let viewer_code =
+                collab_playlist::generate_invite(&playlist_id, Role::Viewer, &name, "", "");
 
             println!("Created collaborative playlist: {name}");
             println!("Playlist ID: {playlist_id}");
@@ -540,12 +587,11 @@ async fn playlist(config: Config, action: PlaylistAction) -> anyhow::Result<()> 
         PlaylistAction::Invite { playlist_id, role } => {
             let role = Role::from_str(&role).unwrap_or(Role::Viewer);
             // Get playlist name
-            let name_row: Option<(String,)> = sqlx::query_as(
-                "SELECT name FROM collab_playlists WHERE id = ?",
-            )
-            .bind(&playlist_id)
-            .fetch_optional(&db)
-            .await?;
+            let name_row: Option<(String,)> =
+                sqlx::query_as("SELECT name FROM collab_playlists WHERE id = ?")
+                    .bind(&playlist_id)
+                    .fetch_optional(&db)
+                    .await?;
             let name = name_row.map(|(n,)| n).unwrap_or_else(|| "Playlist".into());
             let code = collab_playlist::generate_invite(&playlist_id, role, &name, "", "");
             println!("Invite code ({:?}) for \"{}\":", role, name);
@@ -557,12 +603,11 @@ async fn playlist(config: Config, action: PlaylistAction) -> anyhow::Result<()> 
             let (playlist_id, role, name) = (invite.playlist_id, invite.role, invite.name);
 
             // Create or update the playlist with the name from the invite
-            let exists: Option<(i64,)> = sqlx::query_as(
-                "SELECT 1 FROM collab_playlists WHERE id = ?",
-            )
-            .bind(&playlist_id)
-            .fetch_optional(&db)
-            .await?;
+            let exists: Option<(i64,)> =
+                sqlx::query_as("SELECT 1 FROM collab_playlists WHERE id = ?")
+                    .bind(&playlist_id)
+                    .fetch_optional(&db)
+                    .await?;
 
             if exists.is_none() {
                 collab_playlist::create_playlist(&db, &playlist_id, &name, "friend").await?;
@@ -570,12 +615,20 @@ async fn playlist(config: Config, action: PlaylistAction) -> anyhow::Result<()> 
                 collab_playlist::rename_playlist(&db, &playlist_id, &name).await?;
             }
 
-            collab_playlist::add_member(&db, &playlist_id, &node_id, &config.social.display_name, role).await?;
+            collab_playlist::add_member(
+                &db,
+                &playlist_id,
+                &node_id,
+                &config.social.display_name,
+                role,
+            )
+            .await?;
             println!("Joined \"{}\" as {:?}", name, role);
             println!("Tracks will sync when connected to the creator.");
         }
         PlaylistAction::List => {
-            let playlists = collab_playlist::list_playlists(&db, &config.social.display_name, &node_id).await?;
+            let playlists =
+                collab_playlist::list_playlists(&db, &config.social.display_name, &node_id).await?;
             if playlists.is_empty() {
                 println!("No collaborative playlists.");
                 println!("Create one: fugue playlist create \"My Playlist\"");
@@ -587,7 +640,8 @@ async fn playlist(config: Config, action: PlaylistAction) -> anyhow::Result<()> 
                     let tracks = p.get("songCount").and_then(|t| t.as_i64()).unwrap_or(0);
                     // Decode the collab ID to get the raw UUID
                     let encoded = p.get("id").and_then(|i| i.as_str()).unwrap_or("?");
-                    let uuid = collab_playlist::decode_collab_id(encoded).unwrap_or_else(|| encoded.to_string());
+                    let uuid = collab_playlist::decode_collab_id(encoded)
+                        .unwrap_or_else(|| encoded.to_string());
                     println!("{:<36} {:<30} {}", uuid, name, tracks);
                 }
             }
@@ -677,9 +731,10 @@ async fn check(config: Config) -> anyhow::Result<()> {
             bc.username.clone(),
             bc.password.clone(),
             bc.weight,
+            bc.quirks.as_deref(),
         );
 
-        match client.request_json("ping", &[]).await {
+        match client.probe_login().await {
             Ok(_) => info!("  [OK] {} ({})", bc.name, bc.url),
             Err(e) => error!("  [FAIL] {} ({}): {}", bc.name, bc.url, e),
         }

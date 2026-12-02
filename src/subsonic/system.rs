@@ -85,9 +85,7 @@ pub async fn get_user(
 
 /// Admin endpoint: trigger a cache refresh on the running server.
 /// POST /admin/sync — no Subsonic auth required (internal use only).
-pub async fn admin_sync(
-    State(state): State<AppState>,
-) -> impl IntoResponse {
+pub async fn admin_sync(State(state): State<AppState>) -> impl IntoResponse {
     info!("admin sync triggered");
     let db = state.db().clone();
     let backends = state.backends().to_vec();
@@ -102,9 +100,7 @@ pub async fn admin_sync(
 }
 
 /// Admin endpoint: return the node's social ticket.
-pub async fn admin_ticket(
-    State(state): State<AppState>,
-) -> impl IntoResponse {
+pub async fn admin_ticket(State(state): State<AppState>) -> impl IntoResponse {
     match state.iroh() {
         Some(endpoint) => {
             let display_name = state.config().social.display_name.as_str();
@@ -115,18 +111,14 @@ pub async fn admin_ticket(
                 "node_id": node_id,
             }))
         }
-        None => {
-            axum::Json(serde_json::json!({
-                "error": "Social is not enabled. Set [social] enabled = true in config."
-            }))
-        }
+        None => axum::Json(serde_json::json!({
+            "error": "Social is not enabled. Set [social] enabled = true in config."
+        })),
     }
 }
 
 /// Admin endpoint: social network status.
-pub async fn admin_status(
-    State(state): State<AppState>,
-) -> impl IntoResponse {
+pub async fn admin_status(State(state): State<AppState>) -> impl IntoResponse {
     let social_enabled = state.iroh().is_some();
 
     let (node_id, addresses, relay) = match state.iroh() {
@@ -139,18 +131,18 @@ pub async fn admin_status(
                     None
                 }
             });
-            let direct_addrs: Vec<String> = addr.addrs.iter().filter_map(|a| {
-                if let iroh_base::TransportAddr::Ip(ip) = a {
-                    Some(ip.to_string())
-                } else {
-                    None
-                }
-            }).collect();
-            (
-                Some(endpoint.id().to_string()),
-                direct_addrs,
-                relay_url,
-            )
+            let direct_addrs: Vec<String> = addr
+                .addrs
+                .iter()
+                .filter_map(|a| {
+                    if let iroh_base::TransportAddr::Ip(ip) = a {
+                        Some(ip.to_string())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            (Some(endpoint.id().to_string()), direct_addrs, relay_url)
         }
         None => (None, vec![], None),
     };
@@ -211,14 +203,14 @@ pub async fn admin_status(
 }
 
 /// Admin endpoint: reload friends and register their addresses with Iroh.
-pub async fn admin_refresh_friends(
-    State(state): State<AppState>,
-) -> impl IntoResponse {
+pub async fn admin_refresh_friends(State(state): State<AppState>) -> impl IntoResponse {
     let Some(endpoint) = state.iroh() else {
         return axum::Json(json!({ "error": "Social is not enabled" }));
     };
 
-    let friends = crate::social::friends::list_friends(state.db()).await.unwrap_or_default();
+    let friends = crate::social::friends::list_friends(state.db())
+        .await
+        .unwrap_or_default();
     let memory_lookup = iroh::address_lookup::MemoryLookup::default();
     let mut registered = 0;
 
@@ -251,23 +243,22 @@ pub async fn admin_playlist_sync(
     if let Some(social) = state.social() {
         match crate::social::collab_playlist::get_all_tracks(state.db(), &playlist_id).await {
             Ok(tracks) => {
-                let name_row: Option<(String,)> = sqlx::query_as(
-                    "SELECT name FROM collab_playlists WHERE id = ?",
-                )
-                .bind(&playlist_id)
-                .fetch_optional(state.db())
-                .await
-                .unwrap_or(None);
+                let name_row: Option<(String,)> =
+                    sqlx::query_as("SELECT name FROM collab_playlists WHERE id = ?")
+                        .bind(&playlist_id)
+                        .fetch_optional(state.db())
+                        .await
+                        .unwrap_or(None);
 
                 let name = name_row.map(|(n,)| n).unwrap_or_else(|| "Unknown".into());
 
-                social.broadcast_playlist_op(
-                    crate::social::collab_playlist::PlaylistOp::FullSync {
+                social
+                    .broadcast_playlist_op(crate::social::collab_playlist::PlaylistOp::FullSync {
                         playlist_id: playlist_id.clone(),
                         name,
                         tracks,
-                    },
-                ).await;
+                    })
+                    .await;
 
                 info!("admin: broadcast playlist sync for {}", playlist_id);
                 axum::Json(json!({ "status": "sync broadcast sent" }))
@@ -299,17 +290,26 @@ pub async fn admin_playlist_join(
     let db = state.db();
 
     // Auto-add sender as friend if invite includes their ticket
-    if let (Some(ref sender_name), Some(ref sender_ticket)) = (&invite.sender_name, &invite.sender_ticket) {
+    if let (Some(ref sender_name), Some(ref sender_ticket)) =
+        (&invite.sender_name, &invite.sender_ticket)
+    {
         if !sender_name.is_empty() && !sender_ticket.is_empty() {
             let public_key = match crate::social::node::parse_ticket(sender_ticket) {
                 Ok(addr) => addr.id.to_string(),
                 Err(_) => sender_ticket.clone(),
             };
             // Only add if not already a friend
-            let existing = crate::social::friends::list_friends(db).await.unwrap_or_default();
+            let existing = crate::social::friends::list_friends(db)
+                .await
+                .unwrap_or_default();
             if !existing.iter().any(|f| f.public_key == public_key) {
-                let _ = crate::social::friends::add_friend(db, sender_name, &public_key, sender_ticket).await;
-                info!("admin: auto-added friend '{}' from invite code", sender_name);
+                let _ =
+                    crate::social::friends::add_friend(db, sender_name, &public_key, sender_ticket)
+                        .await;
+                info!(
+                    "admin: auto-added friend '{}' from invite code",
+                    sender_name
+                );
                 // Refresh addresses so Iroh can connect immediately
                 if let Some(endpoint) = state.iroh() {
                     crate::social::service::refresh_friend_addresses_now(db, endpoint).await;
@@ -319,31 +319,49 @@ pub async fn admin_playlist_join(
     }
 
     // Create playlist if it doesn't exist yet
-    let exists: Option<(i64,)> = sqlx::query_as(
-        "SELECT 1 FROM collab_playlists WHERE id = ?",
-    )
-    .bind(&invite.playlist_id)
-    .fetch_optional(db)
-    .await
-    .unwrap_or(None);
+    let exists: Option<(i64,)> = sqlx::query_as("SELECT 1 FROM collab_playlists WHERE id = ?")
+        .bind(&invite.playlist_id)
+        .fetch_optional(db)
+        .await
+        .unwrap_or(None);
 
     if exists.is_none() {
-        if let Err(e) = crate::social::collab_playlist::create_playlist(db, &invite.playlist_id, &invite.name, "friend").await {
+        if let Err(e) = crate::social::collab_playlist::create_playlist(
+            db,
+            &invite.playlist_id,
+            &invite.name,
+            "friend",
+        )
+        .await
+        {
             return axum::Json(json!({ "error": format!("Failed to create playlist: {e}") }));
         }
     } else {
-        let _ = crate::social::collab_playlist::rename_playlist(db, &invite.playlist_id, &invite.name).await;
+        let _ =
+            crate::social::collab_playlist::rename_playlist(db, &invite.playlist_id, &invite.name)
+                .await;
     }
 
     // Add this node as a member with the invite role
-    if let Err(e) = crate::social::collab_playlist::add_member(db, &invite.playlist_id, &node_id, &display_name, invite.role).await {
+    if let Err(e) = crate::social::collab_playlist::add_member(
+        db,
+        &invite.playlist_id,
+        &node_id,
+        &display_name,
+        invite.role,
+    )
+    .await
+    {
         return axum::Json(json!({ "error": format!("Failed to join: {e}") }));
     }
 
     let encoded_id = crate::social::collab_playlist::encode_collab_id(&invite.playlist_id);
     let role_str = invite.role.as_str();
 
-    info!("admin: joined collaborative playlist '{}' as {}", invite.name, role_str);
+    info!(
+        "admin: joined collaborative playlist '{}' as {}",
+        invite.name, role_str
+    );
 
     axum::Json(json!({
         "status": "ok",
@@ -376,13 +394,12 @@ pub async fn admin_playlist_invite(
     };
 
     // Get playlist name
-    let name_row: Option<(String,)> = sqlx::query_as(
-        "SELECT name FROM collab_playlists WHERE id = ?",
-    )
-    .bind(&uuid)
-    .fetch_optional(state.db())
-    .await
-    .unwrap_or(None);
+    let name_row: Option<(String,)> =
+        sqlx::query_as("SELECT name FROM collab_playlists WHERE id = ?")
+            .bind(&uuid)
+            .fetch_optional(state.db())
+            .await
+            .unwrap_or(None);
 
     let name = match name_row {
         Some((n,)) => n,
@@ -391,11 +408,18 @@ pub async fn admin_playlist_invite(
 
     // Include sender's ticket so the recipient can auto-add us as a friend
     let sender_name = state.config().social.display_name.clone();
-    let sender_ticket = state.iroh()
+    let sender_ticket = state
+        .iroh()
         .map(|ep| crate::social::node::generate_ticket(ep, None))
         .unwrap_or_default();
 
-    let code = crate::social::collab_playlist::generate_invite(&uuid, role, &name, &sender_name, &sender_ticket);
+    let code = crate::social::collab_playlist::generate_invite(
+        &uuid,
+        role,
+        &name,
+        &sender_name,
+        &sender_ticket,
+    );
 
     axum::Json(json!({
         "status": "ok",
@@ -406,9 +430,7 @@ pub async fn admin_playlist_invite(
 }
 
 /// Admin endpoint: generate this node's friend code for sharing.
-pub async fn admin_friend_code(
-    State(state): State<AppState>,
-) -> impl IntoResponse {
+pub async fn admin_friend_code(State(state): State<AppState>) -> impl IntoResponse {
     match state.iroh() {
         Some(endpoint) => {
             let display_name = state.config().social.display_name.clone();
@@ -421,9 +443,7 @@ pub async fn admin_friend_code(
                 "node_id": endpoint.id().to_string(),
             }))
         }
-        None => {
-            axum::Json(json!({ "error": "Social is not enabled" }))
-        }
+        None => axum::Json(json!({ "error": "Social is not enabled" })),
     }
 }
 
@@ -448,7 +468,8 @@ pub async fn admin_friend_add(
     };
 
     let db = state.db();
-    if let Err(e) = crate::social::friends::add_friend(db, &friend_name, &public_key, &ticket).await {
+    if let Err(e) = crate::social::friends::add_friend(db, &friend_name, &public_key, &ticket).await
+    {
         return axum::Json(json!({ "error": format!("Failed to add friend: {e}") }));
     }
 
@@ -467,40 +488,48 @@ pub async fn admin_friend_add(
 }
 
 /// Admin endpoint: list all friends.
-pub async fn admin_friends(
-    State(state): State<AppState>,
-) -> impl IntoResponse {
-    let friends = crate::social::friends::list_friends(state.db()).await.unwrap_or_default();
-    let list: Vec<serde_json::Value> = friends.iter().map(|f| {
-        json!({
-            "name": f.name,
-            "node_id": f.public_key,
-            "last_seen": f.last_seen,
+pub async fn admin_friends(State(state): State<AppState>) -> impl IntoResponse {
+    let friends = crate::social::friends::list_friends(state.db())
+        .await
+        .unwrap_or_default();
+    let list: Vec<serde_json::Value> = friends
+        .iter()
+        .map(|f| {
+            json!({
+                "name": f.name,
+                "node_id": f.public_key,
+                "last_seen": f.last_seen,
+            })
         })
-    }).collect();
+        .collect();
 
     axum::Json(json!({ "friends": list }))
 }
 
 /// Admin endpoint: friends with activity (now playing).
-pub async fn admin_activity(
-    State(state): State<AppState>,
-) -> impl IntoResponse {
-    let friends = crate::social::friends::list_friends(state.db()).await.unwrap_or_default();
-    let now_playing = crate::social::activity::get_now_playing(state.db()).await.unwrap_or_default();
+pub async fn admin_activity(State(state): State<AppState>) -> impl IntoResponse {
+    let friends = crate::social::friends::list_friends(state.db())
+        .await
+        .unwrap_or_default();
+    let now_playing = crate::social::activity::get_now_playing(state.db())
+        .await
+        .unwrap_or_default();
 
-    let friend_list: Vec<serde_json::Value> = friends.iter().map(|f| {
-        // Find now-playing entry for this friend
-        let playing = now_playing.iter().find(|np| {
-            np.get("nodeId").and_then(|n| n.as_str()) == Some(&f.public_key)
-        });
-        json!({
-            "name": f.name,
-            "node_id": f.public_key,
-            "last_seen": f.last_seen,
-            "now_playing": playing,
+    let friend_list: Vec<serde_json::Value> = friends
+        .iter()
+        .map(|f| {
+            // Find now-playing entry for this friend
+            let playing = now_playing
+                .iter()
+                .find(|np| np.get("nodeId").and_then(|n| n.as_str()) == Some(&f.public_key));
+            json!({
+                "name": f.name,
+                "node_id": f.public_key,
+                "last_seen": f.last_seen,
+                "now_playing": playing,
+            })
         })
-    }).collect();
+        .collect();
 
     axum::Json(json!({
         "friends": friend_list,
@@ -511,9 +540,7 @@ pub async fn admin_activity(
 // ── Party mode admin endpoints ──────────────────────────────────
 
 /// POST /admin/party-create — create a new party session.
-pub async fn admin_party_create(
-    State(state): State<AppState>,
-) -> impl IntoResponse {
+pub async fn admin_party_create(State(state): State<AppState>) -> impl IntoResponse {
     let Some(social) = state.social() else {
         return axum::Json(json!({ "error": "Social is not enabled" }));
     };
@@ -577,9 +604,7 @@ pub async fn admin_party_join(
 }
 
 /// POST /admin/party-leave
-pub async fn admin_party_leave(
-    State(state): State<AppState>,
-) -> impl IntoResponse {
+pub async fn admin_party_leave(State(state): State<AppState>) -> impl IntoResponse {
     let Some(social) = state.social() else {
         return axum::Json(json!({ "error": "Social is not enabled" }));
     };
@@ -619,7 +644,11 @@ pub async fn admin_party_sync(
         info!("admin/party-sync called but not hosting");
         return axum::Json(json!({ "error": "Not hosting a party" }));
     };
-    info!("admin/party-sync: state={:?} pos={}", params.get("state"), params.get("position_secs").unwrap_or(&"?".into()));
+    info!(
+        "admin/party-sync: state={:?} pos={}",
+        params.get("state"),
+        params.get("position_secs").unwrap_or(&"?".into())
+    );
 
     let playback_state = match params.get("state").map(|s| s.as_str()) {
         Some("Playing") => crate::social::protocol::PartyPlaybackState::Playing,
@@ -637,8 +666,9 @@ pub async fn admin_party_sync(
         .unwrap_or(0);
 
     // Build track from query params (if song_id is present)
-    let track = params.get("song_id").map(|song_id| {
-        crate::social::protocol::PartyTrack {
+    let track = params
+        .get("song_id")
+        .map(|song_id| crate::social::protocol::PartyTrack {
             fingerprint: params.get("fingerprint").cloned(),
             song_id: song_id.clone(),
             title: params.get("title").cloned().unwrap_or_default(),
@@ -646,8 +676,7 @@ pub async fn admin_party_sync(
             album: params.get("album").cloned().unwrap_or_default(),
             track_number: params.get("track_number").and_then(|s| s.parse().ok()),
             duration_secs: params.get("duration_secs").and_then(|s| s.parse().ok()),
-        }
-    });
+        });
 
     session.seq += 1;
     session.state = playback_state;
@@ -661,7 +690,14 @@ pub async fn admin_party_sync(
 
     // Push to local event channel so subscribers (including the follower's
     // Fugue connected via admin/events) get instant notification.
-    social.push_party_sync_event(&session_id, seq, playback_state, track.as_ref(), position_secs, dj_timestamp_ms);
+    social.push_party_sync_event(
+        &session_id,
+        seq,
+        playback_state,
+        track.as_ref(),
+        position_secs,
+        dj_timestamp_ms,
+    );
 
     social
         .broadcast_party_sync(&session_id, seq, playback_state, track, position_secs)
@@ -717,18 +753,35 @@ pub async fn admin_party_queue_sync(
     session.seq += 1;
     let seq = session.seq;
     let session_id = session.session_id.clone();
-    info!("admin/party-queue-sync: {} playlist tracks, {} queue tracks, idx={}/{}",
-        playlist.len(), queue.len(), playlist_index, queue_index);
+    info!(
+        "admin/party-queue-sync: {} playlist tracks, {} queue tracks, idx={}/{}",
+        playlist.len(),
+        queue.len(),
+        playlist_index,
+        queue_index
+    );
     drop(party);
 
     // Push to local event channel for instant follower notification.
     social.push_party_queue_sync_event(
-        &session_id, seq, &playlist, playlist_index, &queue, queue_index, playing_from_queue,
+        &session_id,
+        seq,
+        &playlist,
+        playlist_index,
+        &queue,
+        queue_index,
+        playing_from_queue,
     );
 
     social
         .broadcast_party_queue_sync(
-            &session_id, seq, playlist, playlist_index, queue, queue_index, playing_from_queue,
+            &session_id,
+            seq,
+            playlist,
+            playlist_index,
+            queue,
+            queue_index,
+            playing_from_queue,
         )
         .await;
 
@@ -737,9 +790,7 @@ pub async fn admin_party_queue_sync(
 
 /// GET /admin/party-discover — query friends directly for active parties.
 /// Uses direct QUIC connections (FUGUE_ALPN) to each friend, bypassing gossip.
-pub async fn admin_party_discover(
-    State(state): State<AppState>,
-) -> impl IntoResponse {
+pub async fn admin_party_discover(State(state): State<AppState>) -> impl IntoResponse {
     let Some(social) = state.social() else {
         return axum::Json(json!({ "error": "Social is not enabled" }));
     };
@@ -753,7 +804,9 @@ pub async fn admin_party_discover(
     drop(party);
 
     // Also query friends directly via QUIC for reliability
-    let friends = crate::social::friends::list_friends(state.db()).await.unwrap_or_default();
+    let friends = crate::social::friends::list_friends(state.db())
+        .await
+        .unwrap_or_default();
     for f in &friends {
         // Skip if we already know about a party from this node
         if parties.iter().any(|p| p.host_node_id == f.public_key) {
@@ -815,7 +868,9 @@ async fn query_friend_party_status(
     loop {
         match recv.read(&mut byte).await? {
             Some(1) => {
-                if byte[0] == b'\n' { break; }
+                if byte[0] == b'\n' {
+                    break;
+                }
                 buf.push(byte[0]);
             }
             _ => return Err("stream ended before header".into()),
@@ -834,8 +889,16 @@ async fn query_friend_party_status(
     // Parse the party-status response
     let mode = body.get("mode").and_then(|m| m.as_str()).unwrap_or("off");
     if mode == "hosting" {
-        let session_id = body.get("session_id").and_then(|s| s.as_str()).unwrap_or("").to_string();
-        let host_name = body.get("host_name").and_then(|n| n.as_str()).unwrap_or("").to_string();
+        let session_id = body
+            .get("session_id")
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string();
+        let host_name = body
+            .get("host_name")
+            .and_then(|n| n.as_str())
+            .unwrap_or("")
+            .to_string();
         if !session_id.is_empty() {
             return Ok(Some((session_id, host_name)));
         }
@@ -845,9 +908,7 @@ async fn query_friend_party_status(
 
 /// GET /admin/party-beacon — re-broadcast PartyCreate for the existing hosted session.
 /// Called periodically by the DJ's Moosic to keep the party discoverable.
-pub async fn admin_party_beacon(
-    State(state): State<AppState>,
-) -> impl IntoResponse {
+pub async fn admin_party_beacon(State(state): State<AppState>) -> impl IntoResponse {
     let Some(social) = state.social() else {
         return axum::Json(json!({ "error": "Social is not enabled" }));
     };
@@ -868,9 +929,7 @@ pub async fn admin_party_beacon(
 }
 
 /// POST /admin/party-end — host ends the session.
-pub async fn admin_party_end(
-    State(state): State<AppState>,
-) -> impl IntoResponse {
+pub async fn admin_party_end(State(state): State<AppState>) -> impl IntoResponse {
     let Some(social) = state.social() else {
         return axum::Json(json!({ "error": "Social is not enabled" }));
     };
@@ -889,9 +948,7 @@ pub async fn admin_party_end(
 }
 
 /// GET /admin/party-status — current party state.
-pub async fn admin_party_status(
-    State(state): State<AppState>,
-) -> impl IntoResponse {
+pub async fn admin_party_status(State(state): State<AppState>) -> impl IntoResponse {
     let Some(social) = state.social() else {
         return axum::Json(json!({ "error": "Social is not enabled" }));
     };
@@ -903,9 +960,7 @@ pub async fn admin_party_status(
 
 /// GET /admin/party-full-state — full party state for direct-poll followers.
 /// Returns track, position, playlist, queue when hosting.
-pub async fn admin_party_full_state(
-    State(state): State<AppState>,
-) -> impl IntoResponse {
+pub async fn admin_party_full_state(State(state): State<AppState>) -> impl IntoResponse {
     let Some(social) = state.social() else {
         return axum::Json(json!({ "error": "Social is not enabled" }));
     };
@@ -947,7 +1002,10 @@ pub async fn admin_party_advertise_direct(
     let mut party = social.party.write().await;
     if let Some(ref mut session) = party.hosting {
         session.dj_endpoint_addr = Some(addr.clone());
-        info!("party: DJ Moosic advertised direct addr ({} chars)", addr.len());
+        info!(
+            "party: DJ Moosic advertised direct addr ({} chars)",
+            addr.len()
+        );
         axum::Json(json!({ "ok": true }))
     } else {
         axum::Json(json!({ "error": "Not hosting a party" }))
@@ -989,10 +1047,7 @@ pub async fn admin_party_time_ping(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
     let server_recv_ms = crate::social::party::now_ms();
-    let client_send_ms: u64 = params
-        .get("t1")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
+    let client_send_ms: u64 = params.get("t1").and_then(|s| s.parse().ok()).unwrap_or(0);
     let server_send_ms = crate::social::party::now_ms();
     axum::Json(json!({
         "t1": client_send_ms,

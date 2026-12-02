@@ -18,11 +18,26 @@ pub async fn search2(
     params: SubsonicParams,
 ) -> Result<impl IntoResponse, FugueError> {
     let query = params.raw.get("query").cloned().unwrap_or_default();
-    let artist_count: usize = params.raw.get("artistCount").and_then(|v| v.parse().ok()).unwrap_or(20);
-    let album_count: usize = params.raw.get("albumCount").and_then(|v| v.parse().ok()).unwrap_or(20);
-    let song_count: usize = params.raw.get("songCount").and_then(|v| v.parse().ok()).unwrap_or(20);
+    let artist_count: usize = params
+        .raw
+        .get("artistCount")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(20);
+    let album_count: usize = params
+        .raw
+        .get("albumCount")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(20);
+    let song_count: usize = params
+        .raw
+        .get("songCount")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(20);
 
-    debug!("search2 query={} artistCount={} albumCount={} songCount={}", query, artist_count, album_count, song_count);
+    debug!(
+        "search2 query={} artistCount={} albumCount={} songCount={}",
+        query, artist_count, album_count, song_count
+    );
 
     // Try cache first
     if !query.is_empty() {
@@ -56,8 +71,14 @@ pub async fn search2(
     let results = fan_out(state.backends(), "search2", &extra_params).await?;
     let mut merged = merge_search_results(results, artist_count, album_count, song_count);
 
-    if let Some(sr3) = merged.as_object_mut().and_then(|m| m.remove("searchResult3")) {
-        merged.as_object_mut().unwrap().insert("searchResult2".into(), sr3);
+    if let Some(sr3) = merged
+        .as_object_mut()
+        .and_then(|m| m.remove("searchResult3"))
+    {
+        merged
+            .as_object_mut()
+            .unwrap()
+            .insert("searchResult2".into(), sr3);
     }
 
     Ok(SubsonicResponse::ok(params.format, merged))
@@ -69,11 +90,26 @@ pub async fn search3(
     params: SubsonicParams,
 ) -> Result<impl IntoResponse, FugueError> {
     let query = params.raw.get("query").cloned().unwrap_or_default();
-    let artist_count: usize = params.raw.get("artistCount").and_then(|v| v.parse().ok()).unwrap_or(20);
-    let album_count: usize = params.raw.get("albumCount").and_then(|v| v.parse().ok()).unwrap_or(20);
-    let song_count: usize = params.raw.get("songCount").and_then(|v| v.parse().ok()).unwrap_or(20);
+    let artist_count: usize = params
+        .raw
+        .get("artistCount")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(20);
+    let album_count: usize = params
+        .raw
+        .get("albumCount")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(20);
+    let song_count: usize = params
+        .raw
+        .get("songCount")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(20);
 
-    debug!("search3 query={} artistCount={} albumCount={} songCount={}", query, artist_count, album_count, song_count);
+    debug!(
+        "search3 query={} artistCount={} albumCount={} songCount={}",
+        query, artist_count, album_count, song_count
+    );
 
     // Try cache first
     if !query.is_empty() {

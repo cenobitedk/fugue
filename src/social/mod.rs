@@ -44,14 +44,14 @@
 //! - [`collab_playlist`] — collaborative playlist management
 //! - [`crdt`] — OR-Set CRDT for collaborative playlist sync
 
-pub mod node;
-pub mod friends;
-pub mod library;
 pub mod activity;
-pub mod protocol;
-pub mod service;
 pub mod bandwidth;
 pub mod collab_playlist;
 pub mod crdt;
+pub mod friends;
+pub mod library;
+pub mod node;
 pub mod party;
+pub mod protocol;
+pub mod service;
 pub mod subsonic_bridge;

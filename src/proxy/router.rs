@@ -16,6 +16,9 @@ pub fn route_to_backend<'a>(
         .backend(idx)
         .ok_or_else(|| FugueError::Internal(format!("Backend index {idx} out of range")))?;
 
-    debug!("route id={} -> backend={} original_id={}", namespaced_id, backend.name, original_id);
+    debug!(
+        "route id={} -> backend={} original_id={}",
+        namespaced_id, backend.name, original_id
+    );
     Ok((backend, original_id))
 }

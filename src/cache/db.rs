@@ -7,11 +7,10 @@ use crate::error::FugueError;
 // --- Cache meta helpers ---
 
 pub async fn get_cache_meta(db: &SqlitePool, key: &str) -> Result<Option<String>, FugueError> {
-    let row: Option<(String,)> =
-        sqlx::query_as("SELECT value FROM cache_meta WHERE key = ?")
-            .bind(key)
-            .fetch_optional(db)
-            .await?;
+    let row: Option<(String,)> = sqlx::query_as("SELECT value FROM cache_meta WHERE key = ?")
+        .bind(key)
+        .fetch_optional(db)
+        .await?;
     Ok(row.map(|(v,)| v))
 }
 
@@ -34,20 +33,18 @@ pub async fn is_cache_fresh(
     max_age_secs: u64,
 ) -> Result<bool, FugueError> {
     let key = format!("backend_{}_last_sync", backend_idx);
-    let row: Option<(String,)> =
-        sqlx::query_as("SELECT value FROM cache_meta WHERE key = ?")
-            .bind(&key)
-            .fetch_optional(db)
-            .await?;
+    let row: Option<(String,)> = sqlx::query_as("SELECT value FROM cache_meta WHERE key = ?")
+        .bind(&key)
+        .fetch_optional(db)
+        .await?;
 
     if let Some((timestamp,)) = row {
         // Parse and check age
-        let row: Option<(i64,)> = sqlx::query_as(
-            "SELECT (strftime('%s', 'now') - strftime('%s', ?)) as age",
-        )
-        .bind(&timestamp)
-        .fetch_optional(db)
-        .await?;
+        let row: Option<(i64,)> =
+            sqlx::query_as("SELECT (strftime('%s', 'now') - strftime('%s', ?)) as age")
+                .bind(&timestamp)
+                .fetch_optional(db)
+                .await?;
 
         if let Some((age,)) = row {
             return Ok(age < max_age_secs as i64);
@@ -88,10 +85,9 @@ pub async fn upsert_artist(
 }
 
 pub async fn get_all_artists(db: &SqlitePool) -> Result<Vec<Value>, FugueError> {
-    let rows: Vec<(String,)> =
-        sqlx::query_as("SELECT data_json FROM artists ORDER BY name_norm")
-            .fetch_all(db)
-            .await?;
+    let rows: Vec<(String,)> = sqlx::query_as("SELECT data_json FROM artists ORDER BY name_norm")
+        .fetch_all(db)
+        .await?;
 
     let artists: Vec<Value> = rows
         .into_iter()
@@ -183,11 +179,12 @@ pub async fn get_albums_by_artist(
     db: &SqlitePool,
     artist_id: &str,
 ) -> Result<Vec<Value>, FugueError> {
-    let rows: Vec<(String,)> =
-        sqlx::query_as("SELECT data_json FROM albums WHERE artist_id = ? ORDER BY COALESCE(year, 0), name_norm")
-            .bind(artist_id)
-            .fetch_all(db)
-            .await?;
+    let rows: Vec<(String,)> = sqlx::query_as(
+        "SELECT data_json FROM albums WHERE artist_id = ? ORDER BY COALESCE(year, 0), name_norm",
+    )
+    .bind(artist_id)
+    .fetch_all(db)
+    .await?;
 
     Ok(rows
         .into_iter()
@@ -241,6 +238,27 @@ pub async fn upsert_track(
     .execute(db)
     .await?;
     Ok(())
+}
+
+/// Tracks already stored with namespaced ids. Used when a backend has no
+/// `getRandomSongs` (Bandcamp) so shuffle still returns real songs.
+pub async fn random_tracks(
+    db: &SqlitePool,
+    backend_idx: usize,
+    limit: usize,
+) -> Result<Vec<Value>, FugueError> {
+    let rows: Vec<(String,)> = sqlx::query_as(
+        "SELECT data_json FROM tracks WHERE backend_idx = ? ORDER BY RANDOM() LIMIT ?",
+    )
+    .bind(backend_idx as i64)
+    .bind(limit as i64)
+    .fetch_all(db)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .filter_map(|(json,)| serde_json::from_str(&json).ok())
+        .collect())
 }
 
 pub async fn search_cached(
@@ -325,18 +343,36 @@ pub async fn search_cached(
     );
 
     Ok((
-        artists.into_iter().filter_map(|(j,)| serde_json::from_str(&j).ok()).collect(),
-        albums.into_iter().filter_map(|(j,)| serde_json::from_str(&j).ok()).collect(),
-        songs.into_iter().filter_map(|(j,)| serde_json::from_str(&j).ok()).collect(),
+        artists
+            .into_iter()
+            .filter_map(|(j,)| serde_json::from_str(&j).ok())
+            .collect(),
+        albums
+            .into_iter()
+            .filter_map(|(j,)| serde_json::from_str(&j).ok())
+            .collect(),
+        songs
+            .into_iter()
+            .filter_map(|(j,)| serde_json::from_str(&j).ok())
+            .collect(),
     ))
 }
 
 /// Remove all cached data for a given backend (before re-syncing).
 pub async fn clear_backend(db: &SqlitePool, backend_idx: usize) -> Result<(), FugueError> {
     let idx = backend_idx as i64;
-    sqlx::query("DELETE FROM tracks WHERE backend_idx = ?").bind(idx).execute(db).await?;
-    sqlx::query("DELETE FROM albums WHERE backend_idx = ?").bind(idx).execute(db).await?;
-    sqlx::query("DELETE FROM artists WHERE backend_idx = ?").bind(idx).execute(db).await?;
+    sqlx::query("DELETE FROM tracks WHERE backend_idx = ?")
+        .bind(idx)
+        .execute(db)
+        .await?;
+    sqlx::query("DELETE FROM albums WHERE backend_idx = ?")
+        .bind(idx)
+        .execute(db)
+        .await?;
+    sqlx::query("DELETE FROM artists WHERE backend_idx = ?")
+        .bind(idx)
+        .execute(db)
+        .await?;
     debug!("cache cleared backend_idx={}", backend_idx);
     Ok(())
 }
@@ -360,11 +396,10 @@ pub async fn delete_stale_albums(
     backend_idx: usize,
     fresh_ids: &std::collections::HashSet<String>,
 ) -> Result<usize, FugueError> {
-    let all_ids: Vec<(String,)> =
-        sqlx::query_as("SELECT id FROM albums WHERE backend_idx = ?")
-            .bind(backend_idx as i64)
-            .fetch_all(db)
-            .await?;
+    let all_ids: Vec<(String,)> = sqlx::query_as("SELECT id FROM albums WHERE backend_idx = ?")
+        .bind(backend_idx as i64)
+        .fetch_all(db)
+        .await?;
 
     let mut removed = 0;
     for (id,) in &all_ids {
@@ -382,11 +417,10 @@ pub async fn delete_stale_artists(
     backend_idx: usize,
     fresh_ids: &std::collections::HashSet<String>,
 ) -> Result<usize, FugueError> {
-    let all_ids: Vec<(String,)> =
-        sqlx::query_as("SELECT id FROM artists WHERE backend_idx = ?")
-            .bind(backend_idx as i64)
-            .fetch_all(db)
-            .await?;
+    let all_ids: Vec<(String,)> = sqlx::query_as("SELECT id FROM artists WHERE backend_idx = ?")
+        .bind(backend_idx as i64)
+        .fetch_all(db)
+        .await?;
 
     let mut removed = 0;
     for (id,) in &all_ids {
@@ -448,7 +482,12 @@ pub async fn get_all_albums_deduped(
         .take(size)
         .collect();
 
-    debug!("cache get_all_albums_deduped sort={} count={} hidden={}", sort, albums.len(), hidden.len());
+    debug!(
+        "cache get_all_albums_deduped sort={} count={} hidden={}",
+        sort,
+        albums.len(),
+        hidden.len()
+    );
     Ok(albums)
 }
 
@@ -517,12 +556,10 @@ pub async fn find_artist_ids_by_name(
     artist_namespaced_id: &str,
 ) -> Result<Vec<(String, i64)>, FugueError> {
     // Find the normalized name of the given artist
-    let name_row: Option<(String,)> = sqlx::query_as(
-        "SELECT name_norm FROM artists WHERE id = ?",
-    )
-    .bind(artist_namespaced_id)
-    .fetch_optional(db)
-    .await?;
+    let name_row: Option<(String,)> = sqlx::query_as("SELECT name_norm FROM artists WHERE id = ?")
+        .bind(artist_namespaced_id)
+        .fetch_optional(db)
+        .await?;
 
     let name_norm = match name_row {
         Some((n,)) => n,
@@ -530,12 +567,11 @@ pub async fn find_artist_ids_by_name(
     };
 
     // Find all artist IDs with the same normalized name
-    let rows: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT id, backend_idx FROM artists WHERE name_norm = ?",
-    )
-    .bind(&name_norm)
-    .fetch_all(db)
-    .await?;
+    let rows: Vec<(String, i64)> =
+        sqlx::query_as("SELECT id, backend_idx FROM artists WHERE name_norm = ?")
+            .bind(&name_norm)
+            .fetch_all(db)
+            .await?;
 
     Ok(rows)
 }

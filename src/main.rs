@@ -228,6 +228,7 @@ fn build_backends(config: &Config) -> Vec<BackendClient> {
                 bc.username.clone(),
                 bc.password.clone(),
                 bc.weight,
+                crate::proxy::backend::BackendKind::parse(&bc.kind),
             )
         })
         .collect()
@@ -677,9 +678,10 @@ async fn check(config: Config) -> anyhow::Result<()> {
             bc.username.clone(),
             bc.password.clone(),
             bc.weight,
+            crate::proxy::backend::BackendKind::parse(&bc.kind),
         );
 
-        match client.request_json("ping", &[]).await {
+        match client.request_json(client.credential_probe(), &[]).await {
             Ok(_) => info!("  [OK] {} ({})", bc.name, bc.url),
             Err(e) => error!("  [FAIL] {} ({}): {}", bc.name, bc.url, e),
         }

@@ -27,6 +27,17 @@ weight = 10  # Higher weight = preferred for dedup
 # password = "shared-password"
 # weight = 5
 
+# Bandcamp's Subsonic beta. `kind` selects salted-token calls, `.view` paths,
+# and the method aliases the beta requires. Generate the username and password
+# under Bandcamp Fan Settings → Subsonic. `ping` does not check this password.
+# [[backends]]
+# name = "bandcamp"
+# kind = "bandcamp"
+# url = "https://bandcamp.com/api/subsonic"
+# username = "fan-settings-user"
+# password = "fan-settings-password"
+# weight = 5
+
 # Cache settings
 [cache]
 db_path = "fugue.db"

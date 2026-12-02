@@ -62,6 +62,15 @@ pub struct BackendConfig {
     pub password: String,
     #[serde(default)]
     pub weight: i32,
+    /// `subsonic` (Navidrome and other standard servers) or `bandcamp`.
+    /// Bandcamp's Subsonic beta needs `.view` paths, method aliases, and a
+    /// login check other than `ping`.
+    #[serde(default = "default_backend_kind")]
+    pub kind: String,
+}
+
+fn default_backend_kind() -> String {
+    "subsonic".into()
 }
 
 #[derive(Debug, Deserialize, Clone)]

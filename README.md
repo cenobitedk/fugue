@@ -92,7 +92,22 @@ url = "http://localhost:4533"
 username = "navidrome-user"
 password = "navidrome-pass"
 weight = 10
+
+# Optional Bandcamp collection. Use the Fan Settings Subsonic password.
+[[backends]]
+name = "bandcamp"
+kind = "bandcamp"
+url = "https://bandcamp.com/api/subsonic"
+username = "fan-settings-user"
+password = "fan-settings-password"
+weight = 5
 ```
+
+`kind = "bandcamp"` is what makes that server usable. Bandcamp accepts the
+same salted token as Navidrome, but playlist calls need a `.view` path,
+`getAlbumList` / `search2` / `download` / `getRandomSongs` have to be mapped
+onto methods the beta actually implements, and `ping` succeeds even when the
+password is wrong. Fugue checks Bandcamp with `getLicense` instead.
 
 All settings can be overridden via environment variables with the `FUGUE_` prefix
 (e.g. `FUGUE_SERVER_PORT=4535`).

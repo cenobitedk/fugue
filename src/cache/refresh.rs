@@ -98,6 +98,15 @@ async fn refresh_backend(
     backend: &BackendClient,
     incremental: bool,
 ) -> Result<bool, Box<dyn std::error::Error>> {
+    // Bandcamp does not report indexes.lastModified, and ifModifiedSince is
+    // not a change detector there. After the first crawl, pull only new albums.
+    if backend.is_bandcamp() {
+        if incremental && has_synced(db, backend.index).await {
+            return incremental_sync(db, backend).await;
+        }
+        return full_sync(db, backend).await;
+    }
+
     // 1. Quick change detection via getIndexes?ifModifiedSince
     if incremental {
         let last_modified = get_last_modified(db, backend.index).await;
@@ -500,6 +509,16 @@ async fn sync_artists(
 
     debug!("cache refresh: backend {} - {} artists synced", backend.name, count);
     Ok((count, seen_ids))
+}
+
+/// True once a backend has finished at least one crawl.
+async fn has_synced(db: &SqlitePool, backend_idx: usize) -> bool {
+    let key = format!("backend_{backend_idx}_last_sync");
+    db::get_cache_meta(db, &key)
+        .await
+        .ok()
+        .flatten()
+        .is_some()
 }
 
 /// Get the stored lastModified timestamp for a backend's index.

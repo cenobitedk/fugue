@@ -7,6 +7,7 @@ use crate::error::FugueError;
 use crate::proxy::router::route_to_backend;
 use crate::state::AppState;
 use crate::subsonic::auth::AuthenticatedUser;
+use crate::subsonic::canon;
 use crate::subsonic::favorites_db;
 use crate::subsonic::models::NamespaceIds;
 use crate::subsonic::params::SubsonicParams;
@@ -137,13 +138,15 @@ async fn build_starred_response(
     let albums = resolve_items(state, &starred_albums, "getAlbum", "album").await;
     let songs = resolve_items(state, &starred_songs, "getSong", "song").await;
 
-    Ok(json!({
+    let mut body = json!({
         "starred2": {
             "artist": artists,
             "album": albums,
             "song": songs,
         }
-    }))
+    });
+    canon::apply(state, &mut body).await;
+    Ok(body)
 }
 
 /// Resolve a list of namespaced IDs to full metadata from their owning backends.

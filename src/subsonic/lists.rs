@@ -9,6 +9,7 @@ use crate::proxy::fanout::fan_out;
 use crate::proxy::router::route_to_backend;
 use crate::state::AppState;
 use crate::subsonic::auth::AuthenticatedUser;
+use crate::subsonic::canon;
 use crate::subsonic::favorites_db;
 use crate::subsonic::models::{merge_album_lists, merge_random_songs, NamespaceIds};
 use crate::subsonic::params::SubsonicParams;
@@ -42,10 +43,9 @@ pub async fn get_album_list(
 
     if list_type == "starred" || list_type == "starred2" {
         let albums = resolve_starred_albums(&state, &auth.username, size, offset).await?;
-        return Ok(SubsonicResponse::ok(
-            params.format,
-            json!({ "albumList": { "album": albums } }),
-        ));
+        let mut body = json!({ "albumList": { "album": albums } });
+        canon::apply(&state, &mut body).await;
+        return Ok(SubsonicResponse::ok(params.format, body));
     }
 
     let extra: Vec<(&str, &str)> = vec![("type", &list_type)];
@@ -60,6 +60,7 @@ pub async fn get_album_list(
             .insert("albumList".into(), al2);
     }
 
+    canon::apply(&state, &mut merged).await;
     Ok(SubsonicResponse::ok(params.format, merged))
 }
 
@@ -91,10 +92,9 @@ pub async fn get_album_list2(
 
     if list_type == "starred" || list_type == "starred2" {
         let albums = resolve_starred_albums(&state, &auth.username, size, offset).await?;
-        return Ok(SubsonicResponse::ok(
-            params.format,
-            json!({ "albumList2": { "album": albums } }),
-        ));
+        let mut body = json!({ "albumList2": { "album": albums } });
+        canon::apply(&state, &mut body).await;
+        return Ok(SubsonicResponse::ok(params.format, body));
     }
 
     // Serve from cache for sortable types
@@ -109,16 +109,16 @@ pub async fn get_album_list2(
                 "getAlbumList2 serving from cache ({} albums, deduped)",
                 albums.len()
             );
-            return Ok(SubsonicResponse::ok(
-                params.format,
-                json!({ "albumList2": { "album": albums } }),
-            ));
+            let mut body = json!({ "albumList2": { "album": albums } });
+            canon::apply(&state, &mut body).await;
+            return Ok(SubsonicResponse::ok(params.format, body));
         }
     }
 
     let extra: Vec<(&str, &str)> = vec![("type", &list_type)];
     let results = fan_out(state.backends(), "getAlbumList2", &extra).await?;
-    let merged = merge_album_lists(results, &list_type, size, offset);
+    let mut merged = merge_album_lists(results, &list_type, size, offset);
+    canon::apply(&state, &mut merged).await;
 
     Ok(SubsonicResponse::ok(params.format, merged))
 }
@@ -234,13 +234,14 @@ pub async fn get_random_songs(
         }
     }
 
-    use rand::seq::SliceRandom;
-    let mut rng = rand::rng();
-    songs.shuffle(&mut rng);
+    {
+        use rand::seq::SliceRandom;
+        let mut rng = rand::rng();
+        songs.shuffle(&mut rng);
+    }
     songs.truncate(size);
 
-    Ok(SubsonicResponse::ok(
-        params.format,
-        json!({ "randomSongs": { "song": songs } }),
-    ))
+    let mut body = json!({ "randomSongs": { "song": songs } });
+    canon::apply(&state, &mut body).await;
+    Ok(SubsonicResponse::ok(params.format, body))
 }

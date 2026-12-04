@@ -4,7 +4,7 @@ use serde_json::{Number, Value};
 use sqlx::SqlitePool;
 use tracing::debug;
 
-use crate::dedup::matcher::artist_key;
+use crate::dedup::matcher::{artist_key, prefer_artist_label};
 use crate::error::FugueError;
 
 // --- Cache meta helpers ---
@@ -496,25 +496,26 @@ pub async fn get_all_artists_deduped(db: &SqlitePool) -> Result<Vec<Value>, Fugu
             .await?;
     let counts = album_counts_by_artist_key(db).await?;
 
-    let mut grouped: HashMap<String, (i64, String, Vec<String>)> = HashMap::new();
+    let mut grouped: HashMap<String, (i64, String, String, Vec<String>)> = HashMap::new();
     for (id, name, album_count, data_json) in rows {
         let key = artist_key(&name);
         match grouped.get_mut(&key) {
-            Some((best_count, best_json, ids)) => {
-                ids.push(id);
-                if album_count > *best_count {
+            Some((best_count, best_name, best_json, ids)) => {
+                ids.push(id.clone());
+                if prefer_artist_label(album_count, &name, *best_count, best_name) {
                     *best_count = album_count;
+                    *best_name = name;
                     *best_json = data_json;
                 }
             }
             None => {
-                grouped.insert(key, (album_count, data_json, vec![id]));
+                grouped.insert(key, (album_count, name, data_json, vec![id]));
             }
         }
     }
 
     let mut artists = Vec::new();
-    for (key, (stored_count, json_str, _)) in grouped {
+    for (key, (stored_count, _, json_str, _)) in grouped {
         let mut artist: Value = match serde_json::from_str(&json_str) {
             Ok(v) => v,
             Err(_) => continue,
@@ -574,20 +575,23 @@ fn artist_matches(name: &str, query: &str) -> bool {
 }
 
 fn collapse_artist_rows(rows: Vec<(String, i64, String)>) -> Vec<Value> {
-    let mut grouped: HashMap<String, (i64, Value)> = HashMap::new();
+    let mut grouped: HashMap<String, (i64, String, Value)> = HashMap::new();
     for (name, album_count, data_json) in rows {
         let Ok(artist) = serde_json::from_str::<Value>(&data_json) else {
             continue;
         };
         let key = artist_key(&name);
-        match grouped.get(&key) {
-            Some((best, _)) if *best >= album_count => {}
-            _ => {
-                grouped.insert(key, (album_count, artist));
+        let replace = match grouped.get(&key) {
+            Some((best_count, best_name, _)) => {
+                prefer_artist_label(album_count, &name, *best_count, best_name)
             }
+            None => true,
+        };
+        if replace {
+            grouped.insert(key, (album_count, name, artist));
         }
     }
-    let mut artists: Vec<Value> = grouped.into_values().map(|(_, artist)| artist).collect();
+    let mut artists: Vec<Value> = grouped.into_values().map(|(_, _, artist)| artist).collect();
     artists.sort_by(|a, b| {
         let an = a.get("name").and_then(|n| n.as_str()).unwrap_or("");
         let bn = b.get("name").and_then(|n| n.as_str()).unwrap_or("");
@@ -642,6 +646,47 @@ async fn album_counts_by_artist_key(db: &SqlitePool) -> Result<HashMap<String, i
         .into_iter()
         .map(|(key, albums)| (key, albums.len() as i64))
         .collect())
+}
+
+/// Folded artist key to `(namespaced id, display name)` using the same
+/// choice as the artist index: more albums, then the longer spelling.
+pub async fn canonical_artist_map(
+    db: &SqlitePool,
+) -> Result<HashMap<String, (String, String)>, FugueError> {
+    let rows: Vec<(String, String, i64)> =
+        sqlx::query_as("SELECT id, name, album_count FROM artists")
+            .fetch_all(db)
+            .await?;
+
+    let mut best: HashMap<String, (i64, String, String)> = HashMap::new();
+    for (id, name, album_count) in rows {
+        let key = artist_key(&name);
+        let replace = match best.get(&key) {
+            Some((count, existing_name, _)) => {
+                prefer_artist_label(album_count, &name, *count, existing_name)
+            }
+            None => true,
+        };
+        if replace {
+            best.insert(key, (album_count, name, id));
+        }
+    }
+
+    Ok(best
+        .into_iter()
+        .map(|(key, (_, name, id))| (key, (id, name)))
+        .collect())
+}
+
+/// File extension stored for a track, used to avoid transcoding a file the
+/// client can already play.
+pub async fn track_suffix(db: &SqlitePool, namespaced_id: &str) -> Option<String> {
+    let row: Option<(Option<String>,)> = sqlx::query_as("SELECT suffix FROM tracks WHERE id = ?")
+        .bind(namespaced_id)
+        .fetch_optional(db)
+        .await
+        .ok()?;
+    row.and_then(|(suffix,)| suffix.filter(|value| !value.is_empty()))
 }
 
 /// Get total counts for cache status.

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.9] - 2026-12-04
+
+### Fixed
+
+- Seeking a Jellyfin file no longer restarts the song. A `timeOffset` seek is forwarded as-is and is not replaced with the start of the file when Subfin's transcode rejects a `Range` header. Files that are already the codec the player asked for are served directly, so the player can byte-seek, and a sized response advertises `Accept-Ranges: bytes`
+- Album, song, playlist, and search credits use one artist name and id across Jellyfin and Bandcamp. A client that groups by `artist` or `artistId` follows the artist index. `feat.` / `ft.` / `featuring` credits fold into that artist
+
 ## [0.1.8] - 2026-12-04
 
 ### Fixed

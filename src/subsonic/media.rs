@@ -4,6 +4,7 @@ use axum::response::Response;
 use sqlx;
 use tracing::{debug, warn};
 
+use crate::cache::db as cache_db;
 use crate::dedup::resolver;
 use crate::error::FugueError;
 use crate::id::is_dedup_id;
@@ -100,7 +101,17 @@ async fn stream_with_fallback(
                 backend.name, source.score, health.latency_ms, health.available
             );
 
-            match proxy_stream_prefer_file(backend, endpoint, &original_id, extra, range).await {
+            let suffix = cache_db::track_suffix(state.db(), &source.namespaced_id).await;
+            match proxy_stream_prefer_file(
+                backend,
+                endpoint,
+                &original_id,
+                extra,
+                range,
+                suffix.as_deref(),
+            )
+            .await
+            {
                 Ok(resp) => return Ok(resp),
                 Err(e) => {
                     warn!(
@@ -117,7 +128,17 @@ async fn stream_with_fallback(
         // Regular ID — try direct route first
         let (backend, original_id) = route_to_backend(state, id)?;
         debug!("stream id={} -> backend={}", id, backend.name);
-        match proxy_stream_prefer_file(backend, endpoint, &original_id, extra, range).await {
+        let suffix = cache_db::track_suffix(state.db(), id).await;
+        match proxy_stream_prefer_file(
+            backend,
+            endpoint,
+            &original_id,
+            extra,
+            range,
+            suffix.as_deref(),
+        )
+        .await
+        {
             Ok(resp) => Ok(resp),
             Err(e) => {
                 // Primary backend failed — check if this track has dedup siblings
@@ -144,12 +165,14 @@ async fn stream_with_fallback(
                             continue;
                         }
                         debug!("stream dedup fallback trying backend={}", sib_backend.name);
+                        let suffix = cache_db::track_suffix(state.db(), sibling_id).await;
                         match proxy_stream_prefer_file(
                             sib_backend,
                             endpoint,
                             &sib_original_id,
                             extra,
                             range,
+                            suffix.as_deref(),
                         )
                         .await
                         {
@@ -170,34 +193,186 @@ async fn stream_with_fallback(
     }
 }
 
+/// How one `stream` call is sent to Subfin.
+///
+/// Subfin byte-seeks only the original file (`PhysicalFile`). A `format`,
+/// `maxBitRate`, or `timeOffset` turns the request into a Jellyfin transcode,
+/// and Jellyfin ignores `Range` on that transcode (200 from the start, or
+/// 416). OpenSubsonic seeking of a transcode is `timeOffset`.
+struct StreamPlan {
+    extra: Vec<(String, String)>,
+    range: Option<String>,
+    /// Transcode returned 200 for a `Range`. Try the file and use it when
+    /// that answer is a real partial response.
+    retry_file_when_range_ignored: bool,
+    file_extra: Vec<(String, String)>,
+    /// The transcode request failed. Try the file. A positioned `timeOffset`
+    /// seek never takes this path: replaying the start of the file is what
+    /// made seeking look broken.
+    fallback_to_file: bool,
+    file_range: Option<String>,
+}
+
+fn plan_stream(
+    extra: &[(String, String)],
+    range: Option<&str>,
+    suffix: Option<&str>,
+) -> StreamPlan {
+    let file_extra = strip_transcode(extra);
+    let range_owned = range.map(str::to_string);
+    let offset = positive_time_offset(extra);
+
+    // The client asked for a codec this file already is, and did not ask to
+    // shrink it. Subfin would transcode anyway, which disables byte seeking.
+    // Serve the file. A `timeOffset` without a `Range` is still forwarded:
+    // that is a real seek, and Subfin starts the transcode at that time.
+    if codec_matches(suffix, param(extra, "format").as_deref()) && !positive_max_bit_rate(extra) {
+        let mut direct = file_extra.clone();
+        if range.is_none() {
+            if let Some(value) = param(extra, "timeOffset") {
+                direct.push(("timeOffset".into(), value));
+            }
+        }
+        return StreamPlan {
+            extra: direct,
+            range: range_owned,
+            retry_file_when_range_ignored: false,
+            file_extra,
+            fallback_to_file: false,
+            file_range: None,
+        };
+    }
+
+    if offset > 0 {
+        return StreamPlan {
+            extra: extra.to_vec(),
+            range: None,
+            retry_file_when_range_ignored: false,
+            file_extra,
+            fallback_to_file: false,
+            file_range: None,
+        };
+    }
+
+    let transcode = asks_for_transcode(extra);
+    StreamPlan {
+        extra: extra.to_vec(),
+        range: range_owned.clone(),
+        retry_file_when_range_ignored: transcode && range.is_some(),
+        file_extra,
+        fallback_to_file: transcode,
+        file_range: range_owned,
+    }
+}
+
 /// Subfin turns `format` / `maxBitRate` into a Jellyfin transcode and forwards
 /// that call's HTTP status. A 404 there is often the transcode, not the file.
-/// Play the original when the transcode request fails.
 async fn proxy_stream_prefer_file(
     backend: &BackendClient,
     endpoint: &str,
     original_id: &str,
     extra: &[(String, String)],
     range: Option<&str>,
+    file_suffix: Option<&str>,
 ) -> Result<Response, FugueError> {
-    let params = build_stream_params(original_id, extra);
-    match proxy_stream(backend, endpoint, &params, range).await {
+    if endpoint != "stream" {
+        let params = build_stream_params(original_id, extra);
+        return proxy_stream(backend, endpoint, &params, range).await;
+    }
+
+    let plan = plan_stream(extra, range, file_suffix);
+    debug!(
+        "stream plan backend={} id={} range={} time_seek={} file_suffix={:?}",
+        backend.name,
+        original_id,
+        plan.range.is_some(),
+        param(&plan.extra, "timeOffset").is_some(),
+        file_suffix
+    );
+    let params = build_stream_params(original_id, &plan.extra);
+    match proxy_stream(backend, endpoint, &params, plan.range.as_deref()).await {
+        Ok(resp) if plan.retry_file_when_range_ignored && range_ignored(&resp) => {
+            warn!(
+                "stream backend={} id={} ignored Range on a transcode; trying the original file",
+                backend.name, original_id
+            );
+            let file_params = build_stream_params(original_id, &plan.file_extra);
+            match proxy_stream(backend, endpoint, &file_params, plan.file_range.as_deref()).await {
+                Ok(file_resp) if !range_ignored(&file_resp) => Ok(file_resp),
+                Ok(_) => Ok(resp),
+                Err(err) => {
+                    debug!(
+                        "stream backend={} original-file range retry failed: {}",
+                        backend.name, err
+                    );
+                    Ok(resp)
+                }
+            }
+        }
         Ok(resp) => Ok(resp),
-        Err(err) if endpoint == "stream" && asks_for_transcode(extra) => {
+        Err(err) if plan.fallback_to_file => {
             warn!(
                 "stream backend={} id={} failed ({}); retrying the original file",
                 backend.name, original_id, err
             );
-            let direct = extra
-                .iter()
-                .filter(|(key, _)| !matches!(key.as_str(), "format" | "maxBitRate" | "timeOffset"))
-                .cloned()
-                .collect::<Vec<_>>();
-            let params = build_stream_params(original_id, &direct);
-            proxy_stream(backend, endpoint, &params, range).await
+            let file_params = build_stream_params(original_id, &plan.file_extra);
+            proxy_stream(backend, endpoint, &file_params, plan.file_range.as_deref()).await
         }
         Err(err) => Err(err),
     }
+}
+
+fn range_ignored(resp: &Response) -> bool {
+    resp.status() == axum::http::StatusCode::OK
+        && !resp
+            .headers()
+            .contains_key(axum::http::header::CONTENT_RANGE)
+}
+
+fn strip_transcode(extra: &[(String, String)]) -> Vec<(String, String)> {
+    extra
+        .iter()
+        .filter(|(key, _)| !matches!(key.as_str(), "format" | "maxBitRate" | "timeOffset"))
+        .cloned()
+        .collect()
+}
+
+fn param(extra: &[(String, String)], key: &str) -> Option<String> {
+    extra
+        .iter()
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value.clone())
+}
+
+fn positive_time_offset(extra: &[(String, String)]) -> u64 {
+    param(extra, "timeOffset")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0)
+}
+
+fn positive_max_bit_rate(extra: &[(String, String)]) -> bool {
+    param(extra, "maxBitRate")
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(0)
+        > 0
+}
+
+/// Empty or `raw` format means "the file". Otherwise the suffix has to be the
+/// codec the client asked for (`m4a` counts as `aac`).
+fn codec_matches(suffix: Option<&str>, format: Option<&str>) -> bool {
+    let Some(format) = format.filter(|value| !value.is_empty() && *value != "raw") else {
+        return true;
+    };
+    let Some(suffix) = suffix else {
+        return false;
+    };
+    let suffix = suffix.trim().trim_start_matches('.').to_ascii_lowercase();
+    let format = format.to_ascii_lowercase();
+    suffix == format
+        || matches!(
+            (suffix.as_str(), format.as_str()),
+            ("m4a", "aac") | ("mp4", "aac") | ("oga", "ogg")
+        )
 }
 
 fn asks_for_transcode(extra: &[(String, String)]) -> bool {
@@ -462,4 +637,63 @@ async fn stream_from_friend(
         .header("content-type", content_type)
         .body(body)
         .map_err(|e| FugueError::Internal(format!("build response: {e}")))?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pairs(items: &[(&str, &str)]) -> Vec<(String, String)> {
+        items
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn time_offset_seek_is_not_rewound_to_the_start_of_the_file() {
+        let extra = pairs(&[("format", "mp3"), ("timeOffset", "90")]);
+        let plan = plan_stream(&extra, Some("bytes=0-"), Some("flac"));
+        assert!(plan.range.is_none());
+        assert!(!plan.fallback_to_file);
+        assert_eq!(param(&plan.extra, "timeOffset").as_deref(), Some("90"));
+        assert_eq!(param(&plan.extra, "format").as_deref(), Some("mp3"));
+    }
+
+    #[test]
+    fn same_codec_range_seeks_the_file_instead_of_a_transcode() {
+        let extra = pairs(&[("format", "mp3"), ("timeOffset", "90")]);
+        let plan = plan_stream(&extra, Some("bytes=1000-"), Some("mp3"));
+        assert_eq!(plan.range.as_deref(), Some("bytes=1000-"));
+        assert!(param(&plan.extra, "format").is_none());
+        assert!(param(&plan.extra, "timeOffset").is_none());
+        assert!(!plan.fallback_to_file);
+    }
+
+    #[test]
+    fn same_codec_without_a_range_keeps_a_time_seek() {
+        let extra = pairs(&[("format", "mp3"), ("timeOffset", "40")]);
+        let plan = plan_stream(&extra, None, Some(".mp3"));
+        assert!(plan.range.is_none());
+        assert!(param(&plan.extra, "format").is_none());
+        assert_eq!(param(&plan.extra, "timeOffset").as_deref(), Some("40"));
+    }
+
+    #[test]
+    fn a_smaller_bitrate_stays_a_transcode() {
+        let extra = pairs(&[("format", "mp3"), ("maxBitRate", "128")]);
+        let plan = plan_stream(&extra, None, Some("mp3"));
+        assert_eq!(param(&plan.extra, "format").as_deref(), Some("mp3"));
+        assert_eq!(param(&plan.extra, "maxBitRate").as_deref(), Some("128"));
+        assert!(plan.fallback_to_file);
+    }
+
+    #[test]
+    fn ignored_transcode_range_retries_the_file() {
+        let extra = pairs(&[("format", "mp3")]);
+        let plan = plan_stream(&extra, Some("bytes=500-"), Some("flac"));
+        assert!(plan.retry_file_when_range_ignored);
+        assert!(param(&plan.file_extra, "format").is_none());
+        assert_eq!(plan.file_range.as_deref(), Some("bytes=500-"));
+    }
 }

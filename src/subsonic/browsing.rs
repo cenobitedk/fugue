@@ -11,6 +11,7 @@ use crate::proxy::fanout::fan_out;
 use crate::proxy::router::route_to_backend;
 use crate::state::AppState;
 use crate::subsonic::auth::AuthenticatedUser;
+use crate::subsonic::canon;
 use crate::subsonic::models::{merge_artist_indexes, NamespaceIds};
 use crate::subsonic::params::SubsonicParams;
 use crate::subsonic::response::SubsonicResponse;
@@ -175,6 +176,7 @@ pub async fn get_artist(
             }
         }
 
+        canon::apply(&state, &mut resp).await;
         return Ok(SubsonicResponse::ok(params.format, resp));
     }
 
@@ -185,6 +187,7 @@ pub async fn get_artist(
         .request_json("getArtist", &[("id", &original_id)])
         .await?;
     resp.namespace_ids(backend.index);
+    canon::apply(&state, &mut resp).await;
 
     Ok(SubsonicResponse::ok(params.format, resp))
 }
@@ -205,6 +208,7 @@ pub async fn get_album(
         .request_json("getAlbum", &[("id", &original_id)])
         .await?;
     resp.namespace_ids(backend.index);
+    canon::apply(&state, &mut resp).await;
 
     Ok(SubsonicResponse::ok(params.format, resp))
 }
@@ -225,6 +229,7 @@ pub async fn get_song(
         .request_json("getSong", &[("id", &original_id)])
         .await?;
     resp.namespace_ids(backend.index);
+    canon::apply(&state, &mut resp).await;
 
     Ok(SubsonicResponse::ok(params.format, resp))
 }

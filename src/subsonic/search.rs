@@ -8,6 +8,7 @@ use crate::error::FugueError;
 use crate::proxy::fanout::fan_out;
 use crate::state::AppState;
 use crate::subsonic::auth::AuthenticatedUser;
+use crate::subsonic::canon;
 use crate::subsonic::models::merge_search_results;
 use crate::subsonic::params::SubsonicParams;
 use crate::subsonic::response::SubsonicResponse;
@@ -46,16 +47,15 @@ pub async fn search2(
         {
             if !artists.is_empty() || !albums.is_empty() || !songs.is_empty() {
                 debug!("search2 serving from cache");
-                return Ok(SubsonicResponse::ok(
-                    params.format,
-                    json!({
-                        "searchResult2": {
-                            "artist": artists,
-                            "album": albums,
-                            "song": songs,
-                        }
-                    }),
-                ));
+                let mut body = json!({
+                    "searchResult2": {
+                        "artist": artists,
+                        "album": albums,
+                        "song": songs,
+                    }
+                });
+                canon::apply(&state, &mut body).await;
+                return Ok(SubsonicResponse::ok(params.format, body));
             }
         }
     }
@@ -81,6 +81,7 @@ pub async fn search2(
             .insert("searchResult2".into(), sr3);
     }
 
+    canon::apply(&state, &mut merged).await;
     Ok(SubsonicResponse::ok(params.format, merged))
 }
 
@@ -118,16 +119,15 @@ pub async fn search3(
         {
             if !artists.is_empty() || !albums.is_empty() || !songs.is_empty() {
                 debug!("search3 serving from cache");
-                return Ok(SubsonicResponse::ok(
-                    params.format,
-                    json!({
-                        "searchResult3": {
-                            "artist": artists,
-                            "album": albums,
-                            "song": songs,
-                        }
-                    }),
-                ));
+                let mut body = json!({
+                    "searchResult3": {
+                        "artist": artists,
+                        "album": albums,
+                        "song": songs,
+                    }
+                });
+                canon::apply(&state, &mut body).await;
+                return Ok(SubsonicResponse::ok(params.format, body));
             }
         }
     }
@@ -141,7 +141,8 @@ pub async fn search3(
     extra_params.push(("songCount", &sc));
 
     let results = fan_out(state.backends(), "search3", &extra_params).await?;
-    let merged = merge_search_results(results, artist_count, album_count, song_count);
+    let mut merged = merge_search_results(results, artist_count, album_count, song_count);
+    canon::apply(&state, &mut merged).await;
 
     Ok(SubsonicResponse::ok(params.format, merged))
 }

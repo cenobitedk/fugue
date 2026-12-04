@@ -48,6 +48,7 @@ use crate::state::AppState;
 pub mod annotation;
 pub mod auth;
 pub mod browsing;
+pub mod canon;
 pub mod extras;
 pub mod favorites_db;
 pub mod lists;

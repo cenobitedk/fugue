@@ -10,6 +10,7 @@ use crate::social::collab_playlist::{self, CollabTrack, PlaylistOp};
 use crate::social::crdt::{self, CrdtOp, CrdtOpKind};
 use crate::state::AppState;
 use crate::subsonic::auth::AuthenticatedUser;
+use crate::subsonic::canon;
 use crate::subsonic::models::{merge_playlists, NamespaceIds};
 use crate::subsonic::params::SubsonicParams;
 use crate::subsonic::playlist_db;
@@ -107,6 +108,7 @@ pub async fn get_playlist(
             *entries = resolved;
         }
 
+        canon::apply(&state, &mut playlist).await;
         return Ok(SubsonicResponse::ok(params.format, playlist));
     }
 
@@ -117,6 +119,7 @@ pub async fn get_playlist(
         .request_json("getPlaylist", &[("id", &original_id)])
         .await?;
     resp.namespace_ids(backend.index);
+    canon::apply(&state, &mut resp).await;
 
     Ok(SubsonicResponse::ok(params.format, resp))
 }

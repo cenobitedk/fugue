@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde_json::Value;
 
-use crate::dedup::matcher::artist_key;
+use crate::dedup::matcher::{artist_key, prefer_artist_label};
 use crate::id::encode_id;
 
 /// Trait to rewrite all Subsonic IDs in a JSON value to be namespaced.
@@ -108,26 +108,76 @@ pub fn merge_artist_indexes(responses: Vec<(usize, Value)>) -> Value {
 }
 
 fn keep_richer_artist(into: &mut HashMap<String, Value>, artist: Value) {
-    let name = artist.get("name").and_then(|n| n.as_str()).unwrap_or("");
-    let key = artist_key(name);
+    let name = artist
+        .get("name")
+        .and_then(|n| n.as_str())
+        .unwrap_or("")
+        .to_string();
+    let key = artist_key(&name);
     let count = artist
         .get("albumCount")
         .and_then(|c| c.as_i64())
         .unwrap_or(0);
-    match into.get(&key) {
+    let replace = match into.get(&key) {
         Some(existing) => {
             let existing_count = existing
                 .get("albumCount")
                 .and_then(|c| c.as_i64())
                 .unwrap_or(0);
-            if count > existing_count {
-                into.insert(key, artist);
+            let existing_name = existing.get("name").and_then(|n| n.as_str()).unwrap_or("");
+            prefer_artist_label(count, &name, existing_count, existing_name)
+        }
+        None => true,
+    };
+    if replace {
+        into.insert(key, artist);
+    }
+}
+
+/// `canon` maps [`artist_key`] to `(namespaced artist id, display name)`.
+///
+/// Album lists and songs keep whatever spelling each backend stored. Clients
+/// that group by `artist` or `artistId` then show the same person twice.
+/// Rewrite those fields to the one label the artist index already picked.
+pub fn canonicalize_artist_fields(value: &mut Value, canon: &HashMap<String, (String, String)>) {
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                canonicalize_artist_fields(item, canon);
             }
         }
-        None => {
-            into.insert(key, artist);
+        Value::Object(map) => {
+            let artist_key_hit = rewritten_credit(map, "artist", canon);
+            let album_artist_hit = rewritten_credit(map, "albumArtist", canon);
+            if let Some(key) = artist_key_hit.or(album_artist_hit) {
+                if let Some((id, _)) = canon.get(&key) {
+                    map.insert("artistId".into(), Value::String(id.clone()));
+                }
+            }
+            for child in map.values_mut() {
+                canonicalize_artist_fields(child, canon);
+            }
         }
+        _ => {}
     }
+}
+
+/// Returns the folded key when this field named a known artist.
+fn rewritten_credit(
+    map: &mut serde_json::Map<String, Value>,
+    field: &str,
+    canon: &HashMap<String, (String, String)>,
+) -> Option<String> {
+    let name = map.get(field).and_then(|value| value.as_str())?.to_string();
+    if name.trim().is_empty() {
+        return None;
+    }
+    let key = artist_key(&name);
+    let (_, canon_name) = canon.get(&key)?;
+    if name != *canon_name {
+        map.insert(field.to_string(), Value::String(canon_name.clone()));
+    }
+    Some(key)
 }
 
 fn index_letter(name: &str) -> String {
@@ -244,6 +294,16 @@ pub fn merge_search_results(
         }
     }
 
+    let mut seen = HashMap::new();
+    for artist in all_artists {
+        keep_richer_artist(&mut seen, artist);
+    }
+    let mut all_artists: Vec<Value> = seen.into_values().collect();
+    all_artists.sort_by(|a, b| {
+        let an = a.get("name").and_then(|n| n.as_str()).unwrap_or("");
+        let bn = b.get("name").and_then(|n| n.as_str()).unwrap_or("");
+        an.to_lowercase().cmp(&bn.to_lowercase())
+    });
     all_artists.truncate(artist_count);
     all_albums.truncate(album_count);
     all_songs.truncate(song_count);
@@ -373,5 +433,36 @@ mod tests {
         assert_eq!(artists.len(), 1);
         assert_eq!(artists[0]["name"], json!("National"));
         assert_eq!(artists[0]["albumCount"], json!(4));
+    }
+
+    #[test]
+    fn album_and_song_credits_use_the_canonical_artist() {
+        let mut album = json!({
+            "id": "alb",
+            "name": "High Violet",
+            "artist": "The National",
+            "artistId": "jf-artist",
+            "song": [{
+                "id": "s",
+                "title": "Bloodbuzz Ohio",
+                "artist": "National feat. Guest",
+                "albumArtist": "The National",
+                "artistId": "other"
+            }]
+        });
+        let mut canon = HashMap::new();
+        canon.insert(
+            artist_key("The National"),
+            ("bc-artist".to_string(), "National".to_string()),
+        );
+        canonicalize_artist_fields(&mut album, &canon);
+        assert_eq!(album["name"], json!("High Violet"));
+        assert_eq!(album["id"], json!("alb"));
+        assert_eq!(album["artist"], json!("National"));
+        assert_eq!(album["artistId"], json!("bc-artist"));
+        assert_eq!(album["song"][0]["artist"], json!("National"));
+        assert_eq!(album["song"][0]["albumArtist"], json!("National"));
+        assert_eq!(album["song"][0]["artistId"], json!("bc-artist"));
+        assert_eq!(album["song"][0]["title"], json!("Bloodbuzz Ohio"));
     }
 }

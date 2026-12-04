@@ -104,7 +104,10 @@ pub fn artist_key(name: &str) -> String {
         })
         .collect();
     let collapsed = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
-    let without_the = strip_leading_the(&collapsed);
+    // "Artist feat. Guest" and "Artist" are the same library entry. One
+    // backend stores the album artist, the other the track credit.
+    let unfeatured = strip_featured_credit(&collapsed);
+    let without_the = strip_leading_the(&unfeatured);
     let compact: String = without_the
         .chars()
         .filter(|c| c.is_alphanumeric())
@@ -121,6 +124,29 @@ fn strip_leading_the(name: &str) -> &str {
         .or_else(|| name.strip_suffix(" the"))
         .unwrap_or(name)
         .trim()
+}
+
+/// Drop a trailing featured-artist credit. The marker has to be its own word,
+/// so "Sleeping With Sirens" and "Feat of Strength" stay intact.
+fn strip_featured_credit(name: &str) -> String {
+    const MARKERS: &[&str] = &[" featuring ", " feat ", " ft "];
+    let mut end = name.len();
+    for marker in MARKERS {
+        if let Some(idx) = name.find(marker) {
+            if idx > 0 && idx < end {
+                end = idx;
+            }
+        }
+    }
+    name[..end].trim().to_string()
+}
+
+/// Which of two labels should represent one folded artist.
+/// More albums wins. A tie keeps the longer spelling, so "Sigur Rós" beats
+/// "Sigur Ros" and the artist index matches album credits.
+pub fn prefer_artist_label(new_count: i64, new_name: &str, old_count: i64, old_name: &str) -> bool {
+    new_count > old_count
+        || (new_count == old_count && new_name.chars().count() > old_name.chars().count())
 }
 
 /// Generate a track fingerprint: "artist::album::title::track_number"
@@ -303,6 +329,17 @@ mod tests {
         assert_eq!(artist_key("AC/DC"), artist_key("ACDC"));
         assert_ne!(artist_key("The National"), artist_key("The Thermals"));
         assert_ne!(artist_key("A Tribe Called Quest"), artist_key("Tribe"));
+        assert_eq!(
+            artist_key("The National"),
+            artist_key("The National feat. Someone")
+        );
+        assert_eq!(artist_key("National"), artist_key("National ft. Guest"));
+        assert_eq!(
+            artist_key("National"),
+            artist_key("National featuring Guest")
+        );
+        assert_ne!(artist_key("Sleeping With Sirens"), artist_key("Sleeping"));
+        assert_ne!(artist_key("Feat of Strength"), artist_key("of Strength"));
     }
 
     #[test]

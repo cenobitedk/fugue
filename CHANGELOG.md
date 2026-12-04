@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-12-04
+
+### Fixed
+
+- Stop asking Bandcamp for lyrics, album notes, similar songs, and ratings. Those methods never reach its Subsonic app, and the client gets an empty result instead of a `bad version` error
+- Answer `getPodcasts` with an empty list
+- Skip a full Jellyfin recrawl when Subfin's JSON `getIndexes` has no `lastModified`. The next refresh compares an artist/album fingerprint instead
+- If a Jellyfin transcode request returns 404, stream the original file and then the other library's copy
+- Treat an artist as one person across Jellyfin and Bandcamp when the names differ by accents, apostrophes, "&" / "and", a leading "The", or "Name, The". Opening that artist shows both discographies
+
 ## [0.1.7] - 2026-12-02
 
 Fork of [andvision/fugue](https://github.com/andvision/fugue) with accommodations for [Bandcamp's Subsonic beta](https://github.com/cenobitedk/bandcamp-subsonic-spec), so one client can browse Jellyfin (via Subfin) and a Bandcamp collection together.

@@ -127,53 +127,52 @@ async fn refresh_backend(
         }
     }
 
-    // 1. Quick change detection via getIndexes?ifModifiedSince
+    // 1. Quick change detection via getIndexes?ifModifiedSince.
+    // Subfin's JSON getIndexes has no lastModified at all (the XML attribute
+    // is not copied into the JSON object), so a missing timestamp used to
+    // recrawl every album on every tick.
     if incremental {
         let last_modified = get_last_modified(db, backend.index).await;
-        if let Some(last_mod_ms) = last_modified {
-            let ms_str = last_mod_ms.to_string();
-            let resp = backend
-                .request_json("getIndexes", &[("ifModifiedSince", &ms_str)])
-                .await?;
-
-            // Check if the response indicates no changes
-            // If indexes.lastModified matches our stored value, nothing changed
-            let new_last_modified = resp
-                .get("indexes")
-                .and_then(|i| i.get("lastModified"))
-                .and_then(|l| l.as_i64())
-                .or_else(|| {
-                    resp.get("indexes")
-                        .and_then(|i| i.get("lastModified"))
-                        .and_then(|l| l.as_str())
-                        .and_then(|s| s.parse().ok())
-                });
-
-            if let Some(new_lm) = new_last_modified {
-                if new_lm <= last_mod_ms {
-                    // Check for new albums too (indexes only covers artist changes)
-                    let has_new_albums = check_new_albums(db, backend).await?;
-                    if !has_new_albums {
+        let ms_str = last_modified.map(|ms| ms.to_string());
+        let params: Vec<(&str, &str)> = match &ms_str {
+            Some(ms) => vec![("ifModifiedSince", ms.as_str())],
+            None => Vec::new(),
+        };
+        match backend.request_json("getIndexes", &params).await {
+            Ok(resp) => {
+                if let Some(new_lm) = last_modified_millis(&resp) {
+                    if let Some(last_mod_ms) = last_modified {
+                        if new_lm <= last_mod_ms {
+                            let has_new_albums = check_new_albums(db, backend).await?;
+                            if !has_new_albums {
+                                info!(
+                                    "cache refresh: backend {} unchanged (lastModified={}), skipping",
+                                    backend.name, last_mod_ms
+                                );
+                                return Ok(false);
+                            }
+                            info!(
+                                "cache refresh: backend {} has new albums, doing incremental sync",
+                                backend.name
+                            );
+                            return incremental_sync(db, backend).await;
+                        }
                         info!(
-                            "cache refresh: backend {} unchanged (lastModified={}), skipping",
-                            backend.name, last_mod_ms
+                            "cache refresh: backend {} index changed, doing incremental sync",
+                            backend.name
                         );
-                        return Ok(false);
+                        return incremental_sync(db, backend).await;
                     }
-                    info!(
-                        "cache refresh: backend {} has new albums, doing incremental sync",
-                        backend.name
-                    );
-                    return incremental_sync(db, backend).await;
+                } else {
+                    return refresh_by_index_fingerprint(db, backend, &resp).await;
                 }
             }
-
-            // Artist index changed — check if we can do incremental or need full
-            info!(
-                "cache refresh: backend {} index changed, doing incremental sync",
-                backend.name
-            );
-            return incremental_sync(db, backend).await;
+            Err(e) => {
+                warn!(
+                    "cache refresh: getIndexes for {} failed ({}), falling back to full sync",
+                    backend.name, e
+                );
+            }
         }
     }
 
@@ -338,16 +337,7 @@ async fn incremental_sync(
 
     // Store lastModified from getIndexes for next change detection
     if let Ok(resp) = backend.request_json("getIndexes", &[]).await {
-        if let Some(last_mod) = resp
-            .get("indexes")
-            .and_then(|i| i.get("lastModified"))
-            .and_then(|l| l.as_i64())
-        {
-            let key = format!("backend_{}_last_modified", backend.index);
-            db::set_cache_meta(db, &key, &last_mod.to_string())
-                .await
-                .map_err(|e| format!("set lastModified: {e}"))?;
-        }
+        store_last_modified(db, backend, &resp).await?;
     }
 
     if new_album_count > 0 || new_track_count > 0 {
@@ -492,16 +482,7 @@ async fn full_sync(
 
     // Store lastModified for future change detection
     if let Ok(resp) = backend.request_json("getIndexes", &[]).await {
-        if let Some(last_mod) = resp
-            .get("indexes")
-            .and_then(|i| i.get("lastModified"))
-            .and_then(|l| l.as_i64())
-        {
-            let key = format!("backend_{}_last_modified", backend.index);
-            db::set_cache_meta(db, &key, &last_mod.to_string())
-                .await
-                .map_err(|e| format!("set lastModified: {e}"))?;
-        }
+        store_last_modified(db, backend, &resp).await?;
     }
 
     info!(
@@ -570,6 +551,78 @@ async fn sync_artists(
         backend.name, count
     );
     Ok((count, seen_ids))
+}
+
+/// `lastModified` is a JSON number on Navidrome and a numeric string when it
+/// came from an XML attribute. `0` is Subfin's unused default, not a clock.
+fn last_modified_millis(resp: &Value) -> Option<i64> {
+    let raw = resp.get("indexes")?.get("lastModified")?;
+    let millis = raw
+        .as_i64()
+        .or_else(|| raw.as_str().and_then(|text| text.parse().ok()))?;
+    (millis > 0).then_some(millis)
+}
+
+async fn store_last_modified(
+    db: &SqlitePool,
+    backend: &BackendClient,
+    resp: &Value,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let Some(last_mod) = last_modified_millis(resp) else {
+        return Ok(());
+    };
+    let key = format!("backend_{}_last_modified", backend.index);
+    db::set_cache_meta(db, &key, &last_mod.to_string())
+        .await
+        .map_err(|e| format!("set lastModified: {e}"))?;
+    Ok(())
+}
+
+/// Subfin omits `lastModified`. Compare artist and album totals from the
+/// index we already fetched, plus the newest album, and skip the crawl when
+/// that fingerprint is unchanged.
+async fn refresh_by_index_fingerprint(
+    db: &SqlitePool,
+    backend: &BackendClient,
+    indexes: &Value,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let Some((artist_count, album_count)) = artist_totals(indexes) else {
+        warn!(
+            "cache refresh: backend {} index had no artist list, full sync",
+            backend.name
+        );
+        return full_sync(db, backend).await;
+    };
+    let newest = backend
+        .request_json("getAlbumList2", &[("type", "newest"), ("size", "1")])
+        .await?;
+    let created = newest
+        .get("albumList2")
+        .and_then(|list| list.get("album"))
+        .and_then(|albums| albums.as_array())
+        .and_then(|albums| albums.first())
+        .and_then(|album| album.get("created"))
+        .and_then(|created| created.as_str())
+        .unwrap_or("");
+    let fingerprint = format!("a={artist_count};al={album_count};c={created}");
+    let key = format!("backend_{}_fingerprint", backend.index);
+    let stored = db::get_cache_meta(db, &key).await.ok().flatten();
+    if stored.as_deref() == Some(fingerprint.as_str()) {
+        info!(
+            "cache refresh: backend {} unchanged (fingerprint), skipping",
+            backend.name
+        );
+        return Ok(false);
+    }
+    info!(
+        "cache refresh: backend {} fingerprint changed, full sync",
+        backend.name
+    );
+    let changed = full_sync(db, backend).await?;
+    if let Err(e) = db::set_cache_meta(db, &key, &fingerprint).await {
+        warn!("cache refresh: failed to store fingerprint: {}", e);
+    }
+    Ok(changed)
 }
 
 /// Get the stored lastModified timestamp for a backend's index.
@@ -686,7 +739,7 @@ async fn collection_fingerprint(backend: &BackendClient) -> Result<String, Strin
         .request_json("getArtists", &[])
         .await
         .map_err(|e| e.to_string())?;
-    let (artist_count, album_count) = artist_totals(&artists);
+    let (artist_count, album_count) = artist_totals(&artists).unwrap_or((0, 0));
     let newest = backend
         .request_json("getAlbumList2", &[("type", "newest"), ("size", "1")])
         .await
@@ -702,16 +755,14 @@ async fn collection_fingerprint(backend: &BackendClient) -> Result<String, Strin
     Ok(format!("a={artist_count};al={album_count};c={created}"))
 }
 
-fn artist_totals(resp: &Value) -> (i64, i64) {
+fn artist_totals(resp: &Value) -> Option<(i64, i64)> {
     let mut artists = 0i64;
     let mut albums = 0i64;
-    let Some(indexes) = resp
+    let indexes = resp
         .get("artists")
-        .and_then(|artists| artists.get("index"))
-        .and_then(|index| index.as_array())
-    else {
-        return (0, 0);
-    };
+        .or_else(|| resp.get("indexes"))?
+        .get("index")?
+        .as_array()?;
     for index in indexes {
         let Some(list) = index.get("artist").and_then(|artist| artist.as_array()) else {
             continue;
@@ -724,7 +775,38 @@ fn artist_totals(resp: &Value) -> (i64, i64) {
                 .unwrap_or(0);
         }
     }
-    (artists, albums)
+    Some((artists, albums))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn last_modified_accepts_numbers_and_numeric_strings() {
+        let number = json!({"indexes": {"lastModified": 1700000000000i64}});
+        assert_eq!(last_modified_millis(&number), Some(1700000000000));
+        let text = json!({"indexes": {"lastModified": "1700000000000"}});
+        assert_eq!(last_modified_millis(&text), Some(1700000000000));
+        let missing = json!({"indexes": {"ignoredArticles": "The"}});
+        assert_eq!(last_modified_millis(&missing), None);
+        let zero = json!({"indexes": {"lastModified": 0}});
+        assert_eq!(last_modified_millis(&zero), None);
+    }
+
+    #[test]
+    fn artist_totals_read_indexes_or_artists() {
+        let indexes = json!({
+            "indexes": {
+                "index": [
+                    {"name": "A", "artist": [{"name": "Autechre", "albumCount": 3}]}
+                ]
+            }
+        });
+        assert_eq!(artist_totals(&indexes), Some((1, 3)));
+        assert_eq!(artist_totals(&json!({})), None);
+    }
 }
 
 /// Album-list rows from Bandcamp omit `year` and `artistId`. `getAlbum` has

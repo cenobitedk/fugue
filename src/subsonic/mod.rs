@@ -132,6 +132,7 @@ pub fn router() -> Router<AppState> {
     let r = subsonic_route!(r, "reportPlayback", extras::report_playback);
     let r = subsonic_route!(r, "getLyrics", extras::get_lyrics);
     let r = subsonic_route!(r, "getLyricsBySongId", extras::get_lyrics_by_song_id);
+    let r = subsonic_route!(r, "getPodcasts", extras::get_podcasts);
     let r = subsonic_route!(r, "getAlbumInfo", extras::get_album_info);
     let r = subsonic_route!(r, "getAlbumInfo2", extras::get_album_info2);
     let r = subsonic_route!(r, "getArtistInfo", extras::get_artist_info);
@@ -187,7 +188,13 @@ pub fn router() -> Router<AppState> {
 
 async fn fallback_handler(req: axum::extract::Request) -> axum::response::Response {
     let path = req.uri().path().to_string();
-    tracing::warn!("unhandled endpoint: {}", path);
+    // Clients probe the server root and Ampache's PHP entry before they
+    // settle on Subsonic. Those are not missing music endpoints.
+    if path == "/" || path.starts_with("/server/") {
+        tracing::debug!("ignoring server probe: {}", path);
+    } else {
+        tracing::warn!("unhandled endpoint: {}", path);
+    }
     let body = format!(
         r#"<subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.16.1" type="fugue" serverVersion="0.1.0" openSubsonic="true"></subsonic-response>"#,
     );

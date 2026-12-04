@@ -320,6 +320,17 @@ pub async fn get_internet_radio_stations(
     ))
 }
 
+pub async fn get_podcasts(
+    _auth: AuthenticatedUser,
+    params: SubsonicParams,
+) -> Result<impl IntoResponse, FugueError> {
+    debug!("getPodcasts");
+    Ok(SubsonicResponse::ok(
+        params.format,
+        json!({ "podcasts": { "channel": [] } }),
+    ))
+}
+
 pub async fn get_lyrics(
     _auth: AuthenticatedUser,
     State(state): State<AppState>,

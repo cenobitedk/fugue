@@ -1,5 +1,8 @@
+use std::collections::{BTreeMap, HashMap};
+
 use serde_json::Value;
 
+use crate::dedup::matcher::artist_key;
 use crate::id::encode_id;
 
 /// Trait to rewrite all Subsonic IDs in a JSON value to be namespaced.
@@ -49,9 +52,7 @@ impl NamespaceIds for Value {
 /// Each backend returns {"artists": {"index": [{"name": "A", "artist": [...]}, ...]}}.
 /// We merge indexes by letter and combine artist lists.
 pub fn merge_artist_indexes(responses: Vec<(usize, Value)>) -> Value {
-    use std::collections::BTreeMap;
-
-    let mut index_map: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let mut by_artist: HashMap<String, Value> = HashMap::new();
 
     for (backend_idx, mut resp) in responses {
         // Bandcamp returns the artist index under `index` / `indexes`, not `artists`.
@@ -64,19 +65,11 @@ pub fn merge_artist_indexes(responses: Vec<(usize, Value)>) -> Value {
         }
         if let Some(artists) = resp.get_mut("artists") {
             artists.namespace_ids(backend_idx);
-            if let Some(indexes) = artists.get_mut("index") {
-                if let Some(arr) = indexes.as_array() {
-                    for idx in arr {
-                        let name = idx
-                            .get("name")
-                            .and_then(|n| n.as_str())
-                            .unwrap_or("#")
-                            .to_string();
-                        if let Some(artist_arr) = idx.get("artist").and_then(|a| a.as_array()) {
-                            index_map
-                                .entry(name)
-                                .or_default()
-                                .extend(artist_arr.clone());
+            if let Some(indexes) = artists.get("index").and_then(|index| index.as_array()) {
+                for idx in indexes {
+                    if let Some(artist_arr) = idx.get("artist").and_then(|a| a.as_array()) {
+                        for artist in artist_arr {
+                            keep_richer_artist(&mut by_artist, artist.clone());
                         }
                     }
                 }
@@ -84,7 +77,13 @@ pub fn merge_artist_indexes(responses: Vec<(usize, Value)>) -> Value {
         }
     }
 
-    // Sort artists within each index by name
+    let mut index_map: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for artist in by_artist.into_values() {
+        let name = artist.get("name").and_then(|n| n.as_str()).unwrap_or("#");
+        let letter = index_letter(name);
+        index_map.entry(letter).or_default().push(artist);
+    }
+
     let indexes: Vec<Value> = index_map
         .into_iter()
         .map(|(name, mut artists)| {
@@ -106,6 +105,43 @@ pub fn merge_artist_indexes(responses: Vec<(usize, Value)>) -> Value {
             "index": indexes,
         }
     })
+}
+
+fn keep_richer_artist(into: &mut HashMap<String, Value>, artist: Value) {
+    let name = artist.get("name").and_then(|n| n.as_str()).unwrap_or("");
+    let key = artist_key(name);
+    let count = artist
+        .get("albumCount")
+        .and_then(|c| c.as_i64())
+        .unwrap_or(0);
+    match into.get(&key) {
+        Some(existing) => {
+            let existing_count = existing
+                .get("albumCount")
+                .and_then(|c| c.as_i64())
+                .unwrap_or(0);
+            if count > existing_count {
+                into.insert(key, artist);
+            }
+        }
+        None => {
+            into.insert(key, artist);
+        }
+    }
+}
+
+fn index_letter(name: &str) -> String {
+    let stripped = name
+        .trim()
+        .strip_prefix("The ")
+        .or_else(|| name.trim().strip_prefix("the "))
+        .unwrap_or(name.trim());
+    stripped
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().to_string())
+        .filter(|letter| letter.chars().next().is_some_and(|c| c.is_alphabetic()))
+        .unwrap_or_else(|| "#".into())
 }
 
 /// Merge album lists from multiple backends.
@@ -302,4 +338,40 @@ pub fn merge_starred(responses: Vec<(usize, Value)>) -> Value {
             "song": all_songs,
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn one_artist_when_the_backends_spell_the_name_differently() {
+        let jellyfin = json!({
+            "artists": {
+                "index": [{
+                    "name": "T",
+                    "artist": [{"id": "jf", "name": "The National", "albumCount": 2}]
+                }]
+            }
+        });
+        let bandcamp = json!({
+            "artists": {
+                "index": [{
+                    "name": "N",
+                    "artist": [{"id": "bc", "name": "National", "albumCount": 4}]
+                }]
+            }
+        });
+        let merged = merge_artist_indexes(vec![(0, jellyfin), (1, bandcamp)]);
+        let artists = merged["artists"]["index"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|bucket| bucket["artist"].as_array().unwrap().clone())
+            .collect::<Vec<_>>();
+        assert_eq!(artists.len(), 1);
+        assert_eq!(artists[0]["name"], json!("National"));
+        assert_eq!(artists[0]["albumCount"], json!(4));
+    }
 }

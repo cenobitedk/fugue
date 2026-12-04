@@ -7,6 +7,7 @@ use tracing::{debug, warn};
 use crate::dedup::resolver;
 use crate::error::FugueError;
 use crate::id::is_dedup_id;
+use crate::proxy::backend::BackendClient;
 use crate::proxy::router::route_to_backend;
 use crate::proxy::stream::proxy_stream;
 use crate::social::bandwidth;
@@ -99,8 +100,7 @@ async fn stream_with_fallback(
                 backend.name, source.score, health.latency_ms, health.available
             );
 
-            let params = build_stream_params(&original_id, extra);
-            match proxy_stream(backend, endpoint, &params, range).await {
+            match proxy_stream_prefer_file(backend, endpoint, &original_id, extra, range).await {
                 Ok(resp) => return Ok(resp),
                 Err(e) => {
                     warn!(
@@ -117,9 +117,7 @@ async fn stream_with_fallback(
         // Regular ID — try direct route first
         let (backend, original_id) = route_to_backend(state, id)?;
         debug!("stream id={} -> backend={}", id, backend.name);
-        let params = build_stream_params(&original_id, extra);
-
-        match proxy_stream(backend, endpoint, &params, range).await {
+        match proxy_stream_prefer_file(backend, endpoint, &original_id, extra, range).await {
             Ok(resp) => Ok(resp),
             Err(e) => {
                 // Primary backend failed — check if this track has dedup siblings
@@ -146,8 +144,15 @@ async fn stream_with_fallback(
                             continue;
                         }
                         debug!("stream dedup fallback trying backend={}", sib_backend.name);
-                        let sib_params = build_stream_params(&sib_original_id, extra);
-                        match proxy_stream(sib_backend, endpoint, &sib_params, range).await {
+                        match proxy_stream_prefer_file(
+                            sib_backend,
+                            endpoint,
+                            &sib_original_id,
+                            extra,
+                            range,
+                        )
+                        .await
+                        {
                             Ok(resp) => return Ok(resp),
                             Err(e2) => {
                                 warn!(
@@ -163,6 +168,45 @@ async fn stream_with_fallback(
             }
         }
     }
+}
+
+/// Subfin turns `format` / `maxBitRate` into a Jellyfin transcode and forwards
+/// that call's HTTP status. A 404 there is often the transcode, not the file.
+/// Play the original when the transcode request fails.
+async fn proxy_stream_prefer_file(
+    backend: &BackendClient,
+    endpoint: &str,
+    original_id: &str,
+    extra: &[(String, String)],
+    range: Option<&str>,
+) -> Result<Response, FugueError> {
+    let params = build_stream_params(original_id, extra);
+    match proxy_stream(backend, endpoint, &params, range).await {
+        Ok(resp) => Ok(resp),
+        Err(err) if endpoint == "stream" && asks_for_transcode(extra) => {
+            warn!(
+                "stream backend={} id={} failed ({}); retrying the original file",
+                backend.name, original_id, err
+            );
+            let direct = extra
+                .iter()
+                .filter(|(key, _)| !matches!(key.as_str(), "format" | "maxBitRate" | "timeOffset"))
+                .cloned()
+                .collect::<Vec<_>>();
+            let params = build_stream_params(original_id, &direct);
+            proxy_stream(backend, endpoint, &params, range).await
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn asks_for_transcode(extra: &[(String, String)]) -> bool {
+    extra.iter().any(|(key, value)| {
+        matches!(key.as_str(), "format" | "maxBitRate" | "timeOffset")
+            && !value.is_empty()
+            && value != "raw"
+            && value != "0"
+    })
 }
 
 /// Find all sibling namespaced IDs for a track that belongs to a dedup group.

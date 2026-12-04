@@ -103,6 +103,13 @@ impl BackendClient {
         extra_params: &[(&str, &str)],
     ) -> Result<Value, FugueError> {
         let planned = quirks::plan_call(self.quirks, endpoint, extra_params);
+        if let Some(local) = planned.local {
+            debug!(
+                "backend {} method {} is not implemented upstream; returning an empty result",
+                self.name, endpoint
+            );
+            return Ok(local);
+        }
         debug!(
             "request_json endpoint={} upstream={} backend={}",
             endpoint, planned.endpoint, self.name
@@ -221,9 +228,15 @@ impl BackendClient {
         let resp = self.follow_redirect(resp, range).await?;
 
         if !resp.status().is_success() {
+            let id = extra_params
+                .iter()
+                .find(|(key, _)| *key == "id")
+                .map(|(_, value)| *value)
+                .unwrap_or("");
             error!(
-                "backend {} stream returned HTTP {}",
+                "backend {} stream id={} returned HTTP {}",
                 self.name,
+                id,
                 resp.status()
             );
             return Err(FugueError::Backend(format!(

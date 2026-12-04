@@ -1,7 +1,10 @@
-use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+
+use serde_json::{Number, Value};
 use sqlx::SqlitePool;
 use tracing::debug;
 
+use crate::dedup::matcher::artist_key;
 use crate::error::FugueError;
 
 // --- Cache meta helpers ---
@@ -76,7 +79,7 @@ pub async fn upsert_artist(
     .bind(backend_idx as i64)
     .bind(original_id)
     .bind(name)
-    .bind(name.to_lowercase().trim().to_string())
+    .bind(artist_key(name))
     .bind(album_count)
     .bind(data_json)
     .execute(db)
@@ -270,25 +273,20 @@ pub async fn search_cached(
 ) -> Result<(Vec<Value>, Vec<Value>, Vec<Value>), FugueError> {
     let pattern = format!("%{}%", query.to_lowercase());
 
-    // Artists: deduplicate by name_norm, keep the one with highest album_count
-    let artists: Vec<(String,)> = sqlx::query_as(
-        "SELECT data_json FROM artists
-         WHERE name_norm LIKE ?
-         AND id IN (
-           SELECT a1.id FROM artists a1
-           WHERE NOT EXISTS (
-             SELECT 1 FROM artists a2
-             WHERE a2.name_norm = a1.name_norm
-             AND a2.album_count > a1.album_count
-           )
-           GROUP BY a1.name_norm
-         )
-         LIMIT ?",
-    )
-    .bind(&pattern)
-    .bind(artist_count as i64)
-    .fetch_all(db)
-    .await?;
+    // Artists: one row per person, even when Jellyfin and Bandcamp spell
+    // the name differently. Match the display name and the folded key.
+    let artist_rows: Vec<(String, i64, String)> =
+        sqlx::query_as("SELECT name, album_count, data_json FROM artists")
+            .fetch_all(db)
+            .await?;
+    let artist_rows: Vec<(String, i64, String)> = artist_rows
+        .into_iter()
+        .filter(|(name, _, _)| artist_matches(name, query))
+        .collect();
+    let artists = collapse_artist_rows(artist_rows)
+        .into_iter()
+        .take(artist_count)
+        .collect::<Vec<_>>();
 
     // Albums: exclude hidden dedup members (keep best-scored only)
     let albums: Vec<(String,)> = sqlx::query_as(
@@ -343,10 +341,7 @@ pub async fn search_cached(
     );
 
     Ok((
-        artists
-            .into_iter()
-            .filter_map(|(j,)| serde_json::from_str(&j).ok())
-            .collect(),
+        artists,
         albums
             .into_iter()
             .filter_map(|(j,)| serde_json::from_str(&j).ok())
@@ -495,85 +490,158 @@ pub async fn get_all_albums_deduped(
 /// with the most albums but patches albumCount to reflect the total unique
 /// albums across all backends (after album dedup).
 pub async fn get_all_artists_deduped(db: &SqlitePool) -> Result<Vec<Value>, FugueError> {
-    // For each unique artist name, pick the representative row (highest album_count)
-    // and count the actual unique (non-hidden) albums across all backends.
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT a.id, a.data_json FROM artists a
-         INNER JOIN (
-           SELECT name_norm, MAX(album_count) as max_ac
-           FROM artists GROUP BY name_norm
-         ) best ON a.name_norm = best.name_norm AND a.album_count = best.max_ac
-         GROUP BY a.name_norm
-         ORDER BY a.name_norm",
-    )
-    .fetch_all(db)
-    .await?;
+    let rows: Vec<(String, String, i64, String)> =
+        sqlx::query_as("SELECT id, name, album_count, data_json FROM artists")
+            .fetch_all(db)
+            .await?;
+    let counts = album_counts_by_artist_key(db).await?;
+
+    let mut grouped: HashMap<String, (i64, String, Vec<String>)> = HashMap::new();
+    for (id, name, album_count, data_json) in rows {
+        let key = artist_key(&name);
+        match grouped.get_mut(&key) {
+            Some((best_count, best_json, ids)) => {
+                ids.push(id);
+                if album_count > *best_count {
+                    *best_count = album_count;
+                    *best_json = data_json;
+                }
+            }
+            None => {
+                grouped.insert(key, (album_count, data_json, vec![id]));
+            }
+        }
+    }
 
     let mut artists = Vec::new();
-    for (_artist_id, json_str) in rows {
+    for (key, (stored_count, json_str, _)) in grouped {
         let mut artist: Value = match serde_json::from_str(&json_str) {
             Ok(v) => v,
             Err(_) => continue,
         };
-
-        // Count unique albums for this artist across all backends (deduped)
-        let name_norm: String = artist
-            .get("name")
-            .and_then(|n| n.as_str())
-            .unwrap_or("")
-            .to_lowercase();
-
-        let album_count: (i64,) = sqlx::query_as(
-            "SELECT COUNT(DISTINCT COALESCE(
-               (SELECT dm.fingerprint FROM dedup_members dm
-                JOIN dedup_groups dg ON dg.fingerprint = dm.fingerprint
-                WHERE dm.namespaced_id = alb.id AND dg.entity_type = 'album'),
-               alb.id
-             ))
-             FROM albums alb
-             JOIN artists art ON alb.artist_id = art.id
-             WHERE art.name_norm = ?",
-        )
-        .bind(&name_norm)
-        .fetch_one(db)
-        .await
-        .unwrap_or((0,));
-
+        let counted = counts.get(&key).copied().unwrap_or(0);
+        let album_count = if counted > 0 { counted } else { stored_count };
         if let Some(obj) = artist.as_object_mut() {
-            obj.insert("albumCount".into(), Value::Number(album_count.0.into()));
+            obj.insert(
+                "albumCount".into(),
+                Value::Number(Number::from(album_count.max(0))),
+            );
         }
-
         artists.push(artist);
     }
+    artists.sort_by(|a, b| {
+        let an = a.get("name").and_then(|n| n.as_str()).unwrap_or("");
+        let bn = b.get("name").and_then(|n| n.as_str()).unwrap_or("");
+        an.to_lowercase().cmp(&bn.to_lowercase())
+    });
 
     debug!("cache get_all_artists_deduped count={}", artists.len());
     Ok(artists)
 }
 
-/// Find all namespaced artist IDs across backends for the same artist name.
+/// Find every namespaced artist id that is the same person or group.
 pub async fn find_artist_ids_by_name(
     db: &SqlitePool,
     artist_namespaced_id: &str,
 ) -> Result<Vec<(String, i64)>, FugueError> {
-    // Find the normalized name of the given artist
-    let name_row: Option<(String,)> = sqlx::query_as("SELECT name_norm FROM artists WHERE id = ?")
-        .bind(artist_namespaced_id)
-        .fetch_optional(db)
-        .await?;
-
-    let name_norm = match name_row {
-        Some((n,)) => n,
-        None => return Ok(vec![]),
-    };
-
-    // Find all artist IDs with the same normalized name
-    let rows: Vec<(String, i64)> =
-        sqlx::query_as("SELECT id, backend_idx FROM artists WHERE name_norm = ?")
-            .bind(&name_norm)
+    let rows: Vec<(String, String, i64)> =
+        sqlx::query_as("SELECT id, name, backend_idx FROM artists")
             .fetch_all(db)
             .await?;
 
-    Ok(rows)
+    let Some(key) = rows
+        .iter()
+        .find(|(id, _, _)| id == artist_namespaced_id)
+        .map(|(_, name, _)| artist_key(name))
+    else {
+        return Ok(vec![]);
+    };
+
+    Ok(rows
+        .into_iter()
+        .filter(|(_, name, _)| artist_key(name) == key)
+        .map(|(id, _, backend_idx)| (id, backend_idx))
+        .collect())
+}
+
+fn artist_matches(name: &str, query: &str) -> bool {
+    let query = query.trim();
+    if query.is_empty() {
+        return false;
+    }
+    let needle = query.to_lowercase();
+    name.to_lowercase().contains(&needle) || artist_key(name).contains(&artist_key(query))
+}
+
+fn collapse_artist_rows(rows: Vec<(String, i64, String)>) -> Vec<Value> {
+    let mut grouped: HashMap<String, (i64, Value)> = HashMap::new();
+    for (name, album_count, data_json) in rows {
+        let Ok(artist) = serde_json::from_str::<Value>(&data_json) else {
+            continue;
+        };
+        let key = artist_key(&name);
+        match grouped.get(&key) {
+            Some((best, _)) if *best >= album_count => {}
+            _ => {
+                grouped.insert(key, (album_count, artist));
+            }
+        }
+    }
+    let mut artists: Vec<Value> = grouped.into_values().map(|(_, artist)| artist).collect();
+    artists.sort_by(|a, b| {
+        let an = a.get("name").and_then(|n| n.as_str()).unwrap_or("");
+        let bn = b.get("name").and_then(|n| n.as_str()).unwrap_or("");
+        an.to_lowercase().cmp(&bn.to_lowercase())
+    });
+    artists
+}
+
+/// Unique albums per folded artist name. An album counts when its artist id
+/// belongs to that person, or when the album's own artist string folds to them.
+async fn album_counts_by_artist_key(db: &SqlitePool) -> Result<HashMap<String, i64>, FugueError> {
+    let artists: Vec<(String, String)> = sqlx::query_as("SELECT id, name FROM artists")
+        .fetch_all(db)
+        .await?;
+    let id_to_key: HashMap<String, String> = artists
+        .into_iter()
+        .map(|(id, name)| (id, artist_key(&name)))
+        .collect();
+
+    let albums: Vec<(Option<String>, Option<String>, String, Option<String>)> = sqlx::query_as(
+        "SELECT alb.artist_id, alb.artist, alb.id,
+            (SELECT dm.fingerprint FROM dedup_members dm
+             JOIN dedup_groups dg ON dg.fingerprint = dm.fingerprint
+             WHERE dm.namespaced_id = alb.id AND dg.entity_type = 'album'
+             LIMIT 1)
+         FROM albums alb",
+    )
+    .fetch_all(db)
+    .await?;
+
+    let mut seen: HashMap<String, HashSet<String>> = HashMap::new();
+    for (artist_id, artist_name, album_id, fingerprint) in albums {
+        let identity = fingerprint.unwrap_or(album_id);
+        let mut keys = Vec::new();
+        if let Some(artist_id) = artist_id {
+            if let Some(key) = id_to_key.get(&artist_id) {
+                keys.push(key.clone());
+            }
+        }
+        if let Some(artist_name) = artist_name {
+            let key = artist_key(&artist_name);
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        for key in keys {
+            seen.entry(key).or_default().insert(identity.clone());
+        }
+    }
+
+    Ok(seen
+        .into_iter()
+        .map(|(key, albums)| (key, albums.len() as i64))
+        .collect())
 }
 
 /// Get total counts for cache status.

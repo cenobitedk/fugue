@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use tracing::debug;
 
 use crate::cache::db as cache_db;
+use crate::dedup::matcher::normalize;
 use crate::error::FugueError;
 use crate::proxy::fanout::fan_out;
 use crate::proxy::router::route_to_backend;
@@ -141,44 +142,36 @@ pub async fn get_artist(
             }
         }
 
-        // Merge extra albums into the primary response and deduplicate
+        // Merge extra albums into the primary response and deduplicate.
+        // A backend with no `album` array still has to receive the other copy.
         if !extra_albums.is_empty() {
-            if let Some(artist) = resp.get_mut("artist") {
-                if let Some(albums) = artist.get_mut("album").and_then(|a| a.as_array_mut()) {
-                    albums.extend(extra_albums);
+            if let Some(artist) = resp.get_mut("artist").and_then(|a| a.as_object_mut()) {
+                let mut albums = match artist.remove("album") {
+                    Some(serde_json::Value::Array(items)) => items,
+                    Some(one) if one.is_object() => vec![one],
+                    _ => Vec::new(),
+                };
+                albums.extend(extra_albums);
 
-                    // Deduplicate by normalized album name
-                    let mut seen = std::collections::HashSet::new();
-                    albums.retain(|album| {
-                        let name = album
-                            .get("name")
-                            .and_then(|n| n.as_str())
-                            .unwrap_or("")
-                            .to_lowercase();
-                        seen.insert(name)
-                    });
+                let mut seen = std::collections::HashSet::new();
+                albums.retain(|album| {
+                    let name = album.get("name").and_then(|n| n.as_str()).unwrap_or("");
+                    seen.insert(normalize(name))
+                });
 
-                    // Sort by year then name
-                    albums.sort_by(|a, b| {
-                        let ay = a.get("year").and_then(|y| y.as_i64()).unwrap_or(0);
-                        let by = b.get("year").and_then(|y| y.as_i64()).unwrap_or(0);
-                        ay.cmp(&by).then_with(|| {
-                            let an = a.get("name").and_then(|n| n.as_str()).unwrap_or("");
-                            let bn = b.get("name").and_then(|n| n.as_str()).unwrap_or("");
-                            an.to_lowercase().cmp(&bn.to_lowercase())
-                        })
-                    });
-                }
+                albums.sort_by(|a, b| {
+                    let ay = a.get("year").and_then(|y| y.as_i64()).unwrap_or(0);
+                    let by = b.get("year").and_then(|y| y.as_i64()).unwrap_or(0);
+                    ay.cmp(&by).then_with(|| {
+                        let an = a.get("name").and_then(|n| n.as_str()).unwrap_or("");
+                        let bn = b.get("name").and_then(|n| n.as_str()).unwrap_or("");
+                        an.to_lowercase().cmp(&bn.to_lowercase())
+                    })
+                });
 
-                // Update albumCount
-                if let Some(obj) = artist.as_object_mut() {
-                    let count = obj
-                        .get("album")
-                        .and_then(|a| a.as_array())
-                        .map(|a| a.len())
-                        .unwrap_or(0);
-                    obj.insert("albumCount".into(), json!(count));
-                }
+                let count = albums.len();
+                artist.insert("album".into(), serde_json::Value::Array(albums));
+                artist.insert("albumCount".into(), json!(count));
             }
         }
 

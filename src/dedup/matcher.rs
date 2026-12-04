@@ -16,7 +16,7 @@ pub struct DedupMember {
 
 /// Normalize a string for fingerprinting: lowercase, trim, collapse whitespace,
 /// strip common noise like "(Remastered)", "[Deluxe Edition]", etc.
-fn normalize(s: &str) -> String {
+pub fn normalize(s: &str) -> String {
     let s = s.to_lowercase();
     // Strip common suffixes in parentheses/brackets
     let s = regex_lite_strip(&s);
@@ -52,6 +52,77 @@ fn regex_lite_strip(s: &str) -> String {
     result
 }
 
+/// Key for deciding that two artist strings are the same person or group.
+///
+/// Jellyfin and Bandcamp disagree on accents, apostrophes, "&" versus "and",
+/// a leading "The", and "Beatles, The". Album and track fingerprints use this
+/// for the artist part so those copies land in one group.
+pub fn artist_key(name: &str) -> String {
+    let mut folded = String::with_capacity(name.len());
+    for c in name.chars() {
+        match c {
+            '&' => folded.push_str(" and "),
+            '\'' | '’' | '‘' | '`' | '´' | 'ʼ' => {}
+            'á' | 'à' | 'ä' | 'â' | 'ã' | 'å' | 'ā' | 'ă' | 'ą' | 'Á' | 'À' | 'Ä' | 'Â' | 'Ã'
+            | 'Å' | 'Ā' => folded.push('a'),
+            'æ' | 'Æ' => folded.push_str("ae"),
+            'ç' | 'ć' | 'č' | 'Ç' | 'Ć' | 'Č' => folded.push('c'),
+            'đ' | 'ð' | 'Đ' | 'Ð' => folded.push('d'),
+            'é' | 'è' | 'ë' | 'ê' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' | 'É' | 'È' | 'Ë' | 'Ê' | 'Ē' => {
+                folded.push('e')
+            }
+            'í' | 'ì' | 'ï' | 'î' | 'ī' | 'ĭ' | 'į' | 'Í' | 'Ì' | 'Ï' | 'Î' => {
+                folded.push('i')
+            }
+            'ł' | 'ľ' | 'ĺ' | 'Ł' => folded.push('l'),
+            'ñ' | 'ń' | 'ň' | 'Ñ' | 'Ń' => folded.push('n'),
+            'ó' | 'ò' | 'ö' | 'ô' | 'õ' | 'ō' | 'ő' | 'ø' | 'Ó' | 'Ò' | 'Ö' | 'Ô' | 'Õ' | 'Ø' => {
+                folded.push('o')
+            }
+            'œ' | 'Œ' => folded.push_str("oe"),
+            'ř' | 'ŕ' | 'Ř' => folded.push('r'),
+            'ś' | 'š' | 'ş' | 'Ś' | 'Š' => folded.push('s'),
+            'ß' => folded.push_str("ss"),
+            'ť' | 'ţ' | 'Ť' => folded.push('t'),
+            'ú' | 'ù' | 'ü' | 'û' | 'ū' | 'ů' | 'ű' | 'Ú' | 'Ù' | 'Ü' | 'Û' => {
+                folded.push('u')
+            }
+            'ý' | 'ÿ' | 'Ý' => folded.push('y'),
+            'ž' | 'ź' | 'ż' | 'Ž' => folded.push('z'),
+            _ => folded.push(c),
+        }
+    }
+    let loose = normalize(&folded);
+    let spaced: String = loose
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c.is_whitespace() {
+                c
+            } else {
+                ' '
+            }
+        })
+        .collect();
+    let collapsed = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
+    let without_the = strip_leading_the(&collapsed);
+    let compact: String = without_the
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect();
+    if compact.is_empty() {
+        format!("raw:{}", name.trim().to_lowercase())
+    } else {
+        compact
+    }
+}
+
+fn strip_leading_the(name: &str) -> &str {
+    name.strip_prefix("the ")
+        .or_else(|| name.strip_suffix(" the"))
+        .unwrap_or(name)
+        .trim()
+}
+
 /// Generate a track fingerprint: "artist::album::title::track_number"
 pub fn track_fingerprint(
     artist: &str,
@@ -62,7 +133,7 @@ pub fn track_fingerprint(
     let track_str = track_number.map(|n| n.to_string()).unwrap_or_default();
     format!(
         "t::{}::{}::{}::{}",
-        normalize(artist),
+        artist_key(artist),
         normalize(album),
         normalize(title),
         track_str
@@ -71,7 +142,7 @@ pub fn track_fingerprint(
 
 /// Generate an album fingerprint: "artist::album"
 pub fn album_fingerprint(artist: &str, album: &str) -> String {
-    format!("a::{}::{}", normalize(artist), normalize(album))
+    format!("a::{}::{}", artist_key(artist), normalize(album))
 }
 
 /// Find duplicate tracks by grouping on normalized fingerprint.
@@ -219,6 +290,19 @@ mod tests {
         let fp1 = album_fingerprint("Radiohead", "OK Computer");
         let fp2 = album_fingerprint("Radiohead", "OK Computer [Deluxe Edition]");
         assert_eq!(fp1, fp2);
+    }
+
+    #[test]
+    fn artist_keys_fold_the_spellings_backends_disagree_on() {
+        let national = artist_key("The National");
+        assert_eq!(national, artist_key("National"));
+        assert_eq!(national, artist_key("National, The"));
+        assert_eq!(artist_key("Sigur Rós"), artist_key("Sigur Ros"));
+        assert_eq!(artist_key("Above & Beyond"), artist_key("Above and Beyond"));
+        assert_eq!(artist_key("Guns N' Roses"), artist_key("Guns N’ Roses"));
+        assert_eq!(artist_key("AC/DC"), artist_key("ACDC"));
+        assert_ne!(artist_key("The National"), artist_key("The Thermals"));
+        assert_ne!(artist_key("A Tribe Called Quest"), artist_key("Tribe"));
     }
 
     #[test]

@@ -85,6 +85,9 @@ pub struct PlannedCall {
     pub endpoint: String,
     pub params: Vec<(String, String)>,
     pub reshape: Reshape,
+    /// Set when the backend has no such method. The value is the inner
+    /// Subsonic object, already in the shape `request_json` returns.
+    pub local: Option<Value>,
 }
 
 /// Rewrite a standard Subsonic call into one Bandcamp implements.
@@ -96,11 +99,7 @@ pub fn plan_call(quirks: BackendQuirks, endpoint: &str, params: &[(&str, &str)])
         .collect();
 
     if !quirks.is_bandcamp() {
-        return PlannedCall {
-            endpoint: bare,
-            params: owned,
-            reshape: Reshape::Identity,
-        };
+        return planned(bare, owned, Reshape::Identity);
     }
 
     match bare.as_str() {
@@ -108,6 +107,7 @@ pub fn plan_call(quirks: BackendQuirks, endpoint: &str, params: &[(&str, &str)])
             endpoint: "getAlbumList2".into(),
             params: owned,
             reshape: Reshape::AlbumList2ToAlbumList,
+            local: None,
         },
         "getRandomSongs" => {
             if !owned.iter().any(|(k, _)| k == "type") {
@@ -120,6 +120,7 @@ pub fn plan_call(quirks: BackendQuirks, endpoint: &str, params: &[(&str, &str)])
                 endpoint: "getAlbumList2".into(),
                 params: owned,
                 reshape: Reshape::AlbumListToRandomSongs,
+                local: None,
             }
         }
         "search2" | "search3" => {
@@ -135,23 +136,53 @@ pub fn plan_call(quirks: BackendQuirks, endpoint: &str, params: &[(&str, &str)])
                 } else {
                     Reshape::Identity
                 },
+                local: None,
             }
         }
         "getStarred2" => PlannedCall {
             endpoint: "getStarred".into(),
             params: owned,
             reshape: Reshape::StarredToStarred2,
+            local: None,
         },
         "download" => PlannedCall {
             endpoint: "stream".into(),
             params: owned,
             reshape: Reshape::Identity,
+            local: None,
         },
-        other => PlannedCall {
-            endpoint: other.to_string(),
-            params: owned,
-            reshape: Reshape::Identity,
-        },
+        // These never reach Bandcamp's Subsonic app. An empty result keeps
+        // the client moving; calling them only logs `bad version`.
+        "getLyrics" => local_reply(json!({ "lyrics": {} })),
+        "getLyricsBySongId" => local_reply(json!({ "lyricsList": { "structuredLyrics": [] } })),
+        "getAlbumInfo" | "getAlbumInfo2" => local_reply(json!({ "albumInfo": {} })),
+        "getArtistInfo2" => local_reply(json!({ "artistInfo2": {} })),
+        "getSimilarSongs" => local_reply(json!({ "similarSongs": { "song": [] } })),
+        "getSimilarSongs2" => local_reply(json!({ "similarSongs2": { "song": [] } })),
+        "setRating" => local_reply(json!({})),
+        other => planned(other, owned, Reshape::Identity),
+    }
+}
+
+fn planned(
+    endpoint: impl Into<String>,
+    params: Vec<(String, String)>,
+    reshape: Reshape,
+) -> PlannedCall {
+    PlannedCall {
+        endpoint: endpoint.into(),
+        params,
+        reshape,
+        local: None,
+    }
+}
+
+fn local_reply(body: Value) -> PlannedCall {
+    PlannedCall {
+        endpoint: String::new(),
+        params: Vec::new(),
+        reshape: Reshape::Identity,
+        local: Some(body),
     }
 }
 
@@ -555,6 +586,25 @@ mod tests {
         );
         assert_eq!(parse_bandcamp_date("2024-08-02T19:34:17Z"), None);
         assert_eq!(parse_bandcamp_date("not a date"), None);
+    }
+
+    #[test]
+    fn bandcamp_lyrics_are_answered_locally() {
+        let lyrics = plan_call(
+            BackendQuirks::Bandcamp,
+            "getLyricsBySongId",
+            &[("id", "t:1")],
+        );
+        assert_eq!(
+            lyrics.local.unwrap()["lyricsList"]["structuredLyrics"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+        let jellyfin = plan_call(BackendQuirks::None, "getLyricsBySongId", &[("id", "abc")]);
+        assert!(jellyfin.local.is_none());
+        assert_eq!(jellyfin.endpoint, "getLyricsBySongId");
     }
 
     #[test]
